@@ -30,7 +30,7 @@ def test_group_by_sentence_unions_drugs_across_both_configs():
     assert set(grouped) == {"Patient developed rash after azithromycin."}
     entry = grouped["Patient developed rash after azithromycin."]
     assert entry["drugs"] == {"azithromycin", "ibuprofen"}
-    assert entry["dosages"] == [{"drug": "azithromycin", "dosage": "500 mg"}]
+    assert entry["dosages"] == [{"drug": "azithromycin", "dosage": "500 mg", "drug_start": 0}]
 
 
 def test_group_by_sentence_keeps_dosages_linked_to_their_own_drug():
@@ -50,8 +50,8 @@ def test_group_by_sentence_keeps_dosages_linked_to_their_own_drug():
     grouped = group_by_sentence([], dosage_rows)
 
     entry = grouped["Methotrexate and leucovorin were given."]
-    assert {"drug": "methotrexate", "dosage": "1500 mg/m2"} in entry["dosages"]
-    assert {"drug": "leucovorin", "dosage": "15 mg"} in entry["dosages"]
+    assert {"drug": "methotrexate", "dosage": "1500 mg/m2", "drug_start": 0} in entry["dosages"]
+    assert {"drug": "leucovorin", "dosage": "15 mg", "drug_start": 0} in entry["dosages"]
 
 
 def test_group_by_sentence_with_no_dosage_rows_has_empty_dosages():
@@ -60,6 +60,63 @@ def test_group_by_sentence_with_no_dosage_rows_has_empty_dosages():
     grouped = group_by_sentence(ade_rows, [])
 
     assert grouped["A reaction occurred."]["dosages"] == []
+
+
+def test_group_by_sentence_captures_the_drug_mention_span():
+    dosage_rows = [
+        {
+            "text": "A high dose of ARA-C caused toxicity.",
+            "drug": "ARA-C",
+            "dosage": "2 g/m2",
+            "indexes": {"drug": {"start_char": [15]}},
+        }
+    ]
+
+    grouped = group_by_sentence([], dosage_rows)
+
+    assert grouped["A high dose of ARA-C caused toxicity."]["dosages"] == [
+        {"drug": "ARA-C", "dosage": "2 g/m2", "drug_start": 15}
+    ]
+
+
+def test_group_by_sentence_dedupes_exact_duplicate_dosage_rows():
+    """ADE itself repeats some dosage annotations verbatim (same drug, dosage, and span);
+    they collapse to one gold pair rather than being double-counted."""
+    row = {
+        "text": "Gemcitabine doses were counted.",
+        "drug": "gemcitabine",
+        "dosage": "21.9 +/- 10.9",
+        "indexes": {"drug": {"start_char": [32, 119]}},
+    }
+
+    grouped = group_by_sentence([], [row, dict(row)])
+
+    assert grouped["Gemcitabine doses were counted."]["dosages"] == [
+        {"drug": "gemcitabine", "dosage": "21.9 +/- 10.9", "drug_start": 32}
+    ]
+
+
+def test_group_by_sentence_keeps_distinct_dosage_facts_for_the_same_mention():
+    """ADE sometimes attaches more than one dosage fact to the same drug span (e.g. a
+    qualitative "high dose" alongside the explicit numeric one) -- both must survive."""
+    rows = [
+        {
+            "text": "A high dose of ARA-C caused toxicity.",
+            "drug": "ARA-C",
+            "dosage": "2 g/m2 intravenously every 12 hours",
+            "indexes": {"drug": {"start_char": [15]}},
+        },
+        {
+            "text": "A high dose of ARA-C caused toxicity.",
+            "drug": "ARA-C",
+            "dosage": "high",
+            "indexes": {"drug": {"start_char": [15]}},
+        },
+    ]
+
+    grouped = group_by_sentence([], rows)
+
+    assert len(grouped["A high dose of ARA-C caused toxicity."]["dosages"]) == 2
 
 
 def test_assign_ids_is_stable_and_sorted_by_text_not_load_order():

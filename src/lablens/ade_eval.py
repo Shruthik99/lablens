@@ -1,5 +1,5 @@
-"""Evaluate an extractor's drug recall, precision (lower bound), and dose accuracy against
-ADE Corpus v2's gold drug/dosage annotations.
+"""Evaluate an extractor's drug recall, precision vs relation-limited ADE annotations, and
+dose accuracy against ADE Corpus v2's gold drug/dosage annotations.
 
 Rules runs (fast, no model) over every test-split sentence; llm/t5 (slow, local models) run
 over a fixed random 300-sentence sample of the test split. Test is report-only: nothing here
@@ -46,21 +46,66 @@ def _dose_values_overlap(a: str, b: str) -> bool:
     return _contains_with_number_boundary(a, b) or _contains_with_number_boundary(b, a)
 
 
+def _strip_trailing_qualifier_tokens(name: str) -> tuple[str, ...]:
+    """Drop trailing single-letter tokens, whole words only -- a chemical-variant letter
+    like the "C" in "mitomycin C", not a real word. "iron deficiency" keeps "deficiency"
+    (10 letters, not a qualifier), so it never reduces to "iron"."""
+    tokens = normalize(name).split()
+    while len(tokens) > 1 and len(tokens[-1]) == 1 and tokens[-1].isalpha():
+        tokens.pop()
+    return tuple(tokens)
+
+
+def drugs_match(
+    predicted_drug: str, gold_drug: str, mode: str = extract_rules.DEFAULT_LEXICON_MODE
+) -> bool:
+    """True if a predicted drug name should be treated as the same real-world drug as a
+    gold drug name: an exact (normalized) match; they share an RxCUI via
+    extract_rules.lookup (e.g. a brand name and its ingredient); or the normalized name
+    equals the gold name with trailing single-letter qualifier tokens removed, whole words
+    only ("mitomycin" matches "mitomycin c", but "iron" never matches "iron deficiency")."""
+    if normalize(predicted_drug) == normalize(gold_drug):
+        return True
+    if _strip_trailing_qualifier_tokens(predicted_drug) == _strip_trailing_qualifier_tokens(
+        gold_drug
+    ):
+        return True
+    predicted_entry = extract_rules.lookup(predicted_drug, mode=mode)
+    gold_entry = extract_rules.lookup(gold_drug, mode=mode)
+    return (
+        predicted_entry is not None
+        and gold_entry is not None
+        and predicted_entry.rxcui is not None
+        and predicted_entry.rxcui == gold_entry.rxcui
+    )
+
+
+def _dedupe_drug_names(predicted: list[Medication]) -> list[str]:
+    """Distinct predicted drug names (first spelling seen wins), by normalized identity --
+    matches the de-duplication score_sentence's precision_total has always used."""
+    seen: dict[str, str] = {}
+    for med in predicted:
+        seen.setdefault(normalize(med.drug), med.drug)
+    return list(seen.values())
+
+
 def score_sentence(record: dict[str, Any], predicted: list[Medication]) -> dict[str, int]:
     """Score one sentence's predicted medications against its ADE gold annotations.
 
-    Drug recall/precision compare normalized drug names. Dose accuracy (only on sentences
-    with a gold dosage) is relaxed: a hit is the normalized gold dosage overlapping (either
-    way) the matched drug's strength, dosage, or frequency field -- route/duration excluded.
+    Drug recall/precision use drugs_match (RxCUI-shared or qualifier-stripped identity,
+    not just exact string equality). Dose accuracy (only on sentences with a gold dosage)
+    is relaxed: a hit is the normalized gold dosage overlapping (either way) the matched
+    drug's strength, dosage, or frequency field -- route/duration excluded.
     """
-    gold_drugs = {normalize(d) for d in record["drugs"]}
-    predicted_names = {normalize(med.drug) for med in predicted}
-    true_positives = gold_drugs & predicted_names
+    gold_drugs = record["drugs"]
+    predicted_drugs = _dedupe_drug_names(predicted)
+
+    recall_hits = sum(1 for g in gold_drugs if any(drugs_match(p, g) for p in predicted_drugs))
+    precision_hits = sum(1 for p in predicted_drugs if any(drugs_match(p, g) for g in gold_drugs))
 
     dose_hits = 0
     for dosage_entry in record["dosages"]:
-        drug_key = normalize(dosage_entry["drug"])
-        med = next((m for m in predicted if normalize(m.drug) == drug_key), None)
+        med = next((m for m in predicted if drugs_match(m.drug, dosage_entry["drug"])), None)
         if med is None:
             continue
         gold_dose = normalize(dosage_entry["dosage"])
@@ -73,13 +118,33 @@ def score_sentence(record: dict[str, Any], predicted: list[Medication]) -> dict[
                 break
 
     return {
-        "recall_hits": len(true_positives),
+        "recall_hits": recall_hits,
         "recall_total": len(gold_drugs),
-        "precision_hits": len(true_positives),
-        "precision_total": len(predicted_names),
+        "precision_hits": precision_hits,
+        "precision_total": len(predicted_drugs),
         "dose_hits": dose_hits,
         "dose_total": len(record["dosages"]),
     }
+
+
+def find_recall_improvements(
+    records: list[dict[str, Any]], extract_fn: Any
+) -> list[dict[str, Any]]:
+    """For each sentence, gold drugs an exact (normalized string) match would have missed,
+    but drugs_match (RxCUI-shared or qualifier-stripped) finds -- i.e. exactly how many
+    gold drugs flip from missed to found because of the fuzzy identity matching."""
+    improvements = []
+    for record in records:
+        predicted_drugs = _dedupe_drug_names(extract_fn(record["text"]))
+        for gold_drug in record["drugs"]:
+            if any(normalize(p) == normalize(gold_drug) for p in predicted_drugs):
+                continue
+            match = next((p for p in predicted_drugs if drugs_match(p, gold_drug)), None)
+            if match is not None:
+                improvements.append(
+                    {"gold_drug": gold_drug, "predicted_drug": match, "text": record["text"]}
+                )
+    return improvements
 
 
 def micro_rate(results: list[dict[str, int]], hits_key: str, total_key: str) -> float:
@@ -135,7 +200,7 @@ def evaluate_sentences(records: list[dict[str, Any]], extract_fn: Any) -> dict[s
         "n_sentences": len(records),
         "recall": micro_rate(results, "recall_hits", "recall_total"),
         "recall_ci": bootstrap_ci(results, "recall_hits", "recall_total"),
-        "precision_lower_bound": micro_rate(results, "precision_hits", "precision_total"),
+        "precision_vs_relation_limited": micro_rate(results, "precision_hits", "precision_total"),
         "precision_ci": bootstrap_ci(results, "precision_hits", "precision_total"),
         "dose_accuracy": dose_accuracy,
         "dose_ci": bootstrap_ci(dose_results, "dose_hits", "dose_total"),
@@ -155,9 +220,10 @@ def format_report(extractor: str, split_label: str, metrics: dict[str, Any]) -> 
         f"Extractor: {extractor}  Split: {split_label}  N sentences: {metrics['n_sentences']}",
         f"Drug recall (main metric): {_fmt_rate(metrics['recall'], metrics['recall_ci'])}",
         (
-            "Drug precision (lower bound -- ADE only labels drugs in an ADE/dosage "
-            "relation, so an unmatched prediction may be a real, unannotated drug): "
-            f"{_fmt_rate(metrics['precision_lower_bound'], metrics['precision_ci'])}"
+            "Drug precision vs relation-limited ADE annotations (ADE only labels drugs "
+            "in an ADE/dosage relation, so an unmatched prediction may be a real, "
+            "unannotated drug): "
+            f"{_fmt_rate(metrics['precision_vs_relation_limited'], metrics['precision_ci'])}"
         ),
     ]
     if metrics["dose_accuracy"] is None:
@@ -215,7 +281,7 @@ def build_run_data(
 
     run_metrics: dict[str, Any] = {
         "drug_recall": metrics["recall"],
-        "drug_precision_lower_bound": metrics["precision_lower_bound"],
+        "drug_precision_vs_relation_limited": metrics["precision_vs_relation_limited"],
         "avg_seconds_per_sentence": metrics["avg_seconds_per_sentence"],
         "n_dose_sentences": metrics["n_dose_sentences"],
     }

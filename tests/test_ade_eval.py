@@ -1,12 +1,15 @@
 from lablens.ade_eval import (
     bootstrap_ci,
     build_run_data,
+    drugs_match,
     evaluate_sentences,
+    find_recall_improvements,
     format_report,
     micro_rate,
     score_sentence,
     select_records,
 )
+from lablens.extract_rules import LexiconEntry
 from lablens.schema import Medication
 
 
@@ -48,6 +51,106 @@ def test_score_sentence_drug_name_matching_is_case_insensitive():
     result = score_sentence(record, predicted)
 
     assert result["recall_hits"] == 1
+
+
+# --- drugs_match (fuzzy drug identity) ---------------------------------------------
+
+
+def test_drugs_match_mitomycin_matches_mitomycin_c():
+    """A trailing single-letter qualifier (a chemical-variant letter, not a real word) is
+    stripped: "mitomycin" and "mitomycin C" are the same drug."""
+    assert drugs_match("mitomycin", "mitomycin C") is True
+    assert drugs_match("mitomycin C", "mitomycin") is True
+
+
+def test_drugs_match_iron_does_not_match_iron_deficiency():
+    """ "deficiency" is a real word describing a condition, not a qualifier -- stripping it
+    would conflate a drug with an unrelated diagnosis."""
+    assert drugs_match("iron", "iron deficiency") is False
+    assert drugs_match("iron deficiency", "iron") is False
+
+
+def test_drugs_match_exact_name_regardless_of_case_or_whitespace():
+    assert drugs_match("Aspirin", "aspirin") is True
+
+
+def test_drugs_match_false_for_unrelated_drugs():
+    assert drugs_match("aspirin", "metformin") is False
+
+
+def test_drugs_match_shares_rxcui_even_when_names_are_unrelated(monkeypatch):
+    """Two differently-spelled names that neither exact-match nor qualifier-strip to the
+    same thing still match if lookup resolves them to the same RxCUI (e.g. a brand name
+    and its ingredient, when the lexicon links them that way)."""
+    entries = {
+        "brandx": LexiconEntry("brandx", "161", "BN", False),
+        "acetaminophen": LexiconEntry("acetaminophen", "161", "IN", False),
+    }
+    monkeypatch.setattr(
+        "lablens.extract_rules.lookup", lambda name, mode=None: entries.get(name.lower())
+    )
+
+    assert drugs_match("BrandX", "acetaminophen") is True
+
+
+def test_drugs_match_does_not_fire_when_rxcuis_differ(monkeypatch):
+    entries = {
+        "brandx": LexiconEntry("brandx", "161", "BN", False),
+        "brandy": LexiconEntry("brandy", "999", "BN", False),
+    }
+    monkeypatch.setattr(
+        "lablens.extract_rules.lookup", lambda name, mode=None: entries.get(name.lower())
+    )
+
+    assert drugs_match("BrandX", "BrandY") is False
+
+
+def test_score_sentence_recall_hit_via_qualifier_stripping():
+    record = make_record(drugs=["mitomycin C"])
+    predicted = [make_med("mitomycin")]
+
+    result = score_sentence(record, predicted)
+
+    assert result["recall_hits"] == 1
+    assert result["recall_total"] == 1
+
+
+def test_score_sentence_does_not_credit_iron_deficiency_as_iron():
+    record = make_record(drugs=["iron deficiency"])
+    predicted = [make_med("iron")]
+
+    result = score_sentence(record, predicted)
+
+    assert result["recall_hits"] == 0
+
+
+# --- find_recall_improvements -------------------------------------------------------
+
+
+def test_find_recall_improvements_reports_a_qualifier_stripped_flip():
+    records = [make_record(text="a", drugs=["mitomycin C"])]
+
+    improvements = find_recall_improvements(records, lambda text: [make_med("mitomycin")])
+
+    assert len(improvements) == 1
+    assert improvements[0]["gold_drug"] == "mitomycin C"
+    assert improvements[0]["predicted_drug"] == "mitomycin"
+
+
+def test_find_recall_improvements_skips_gold_already_matched_exactly():
+    records = [make_record(text="a", drugs=["aspirin"])]
+
+    improvements = find_recall_improvements(records, lambda text: [make_med("aspirin")])
+
+    assert improvements == []
+
+
+def test_find_recall_improvements_skips_gold_with_no_fuzzy_match_either():
+    records = [make_record(text="a", drugs=["iron deficiency"])]
+
+    improvements = find_recall_improvements(records, lambda text: [make_med("iron")])
+
+    assert improvements == []
 
 
 def test_score_sentence_dose_hit_when_gold_dosage_overlaps_strength():
@@ -197,7 +300,7 @@ def test_format_report_shows_na_for_dose_accuracy_when_absent():
     report = format_report("rules", "test (full)", metrics)
 
     assert "Dose accuracy: n/a" in report
-    assert "lower bound" in report
+    assert "precision vs relation-limited ade annotations" in report.lower()
 
 
 def test_format_report_shows_dose_accuracy_when_present():

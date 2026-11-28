@@ -1,4 +1,4 @@
-.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-false-positives mlflow-ui api up down logs
+.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-false-positives ade-dose-eval ade-dose-false-positives mlflow-ui api up down logs
 
 setup:
 	python -m pip install --upgrade pip
@@ -47,6 +47,12 @@ ade-eval-t5:
 
 ade-false-positives:
 	python -m lablens.ade_false_positives
+
+ade-dose-eval:
+	python -m lablens.ade_dose_eval --track
+
+ade-dose-false-positives:
+	python -m lablens.ade_dose_false_positives
 
 mlflow-ui:
 	python -m mlflow ui --backend-store-uri sqlite:///mlflow.db

@@ -44,12 +44,24 @@ _JACCARD_PREFILTER = 0.7
 _NEAR_DUP_RATIO = 0.9
 
 
+def _drug_start(row: dict[str, Any]) -> int:
+    """Earliest character offset of this row's drug mention, for ordering multiple dosage
+    facts about the same drug within one sentence (ade_dose_eval.py pairs them against
+    predicted mentions in this order). Defaults to 0 for a row with no span info (e.g. a
+    hand-built test fixture)."""
+    starts = row.get("indexes", {}).get("drug", {}).get("start_char")
+    return min(starts) if starts else 0
+
+
 def group_by_sentence(
     ade_rows: list[dict[str, Any]], dosage_rows: list[dict[str, Any]]
 ) -> dict[str, dict[str, Any]]:
     """Group drug-ADE and drug-dosage relation rows into one record per unique sentence:
     gold drugs are the union of every annotated drug span; gold dosages (from the dosage
-    config only) are kept linked to the drug they describe."""
+    config only) are kept linked to the drug they describe, with the drug mention's span
+    for ordering. Exact-duplicate dosage rows (same drug, dosage text, and span -- ADE
+    itself repeats some annotations verbatim) collapse to one.
+    """
     sentences: dict[str, dict[str, Any]] = {}
     for row in ade_rows:
         entry = sentences.setdefault(row["text"], {"drugs": set(), "dosages": []})
@@ -57,7 +69,13 @@ def group_by_sentence(
     for row in dosage_rows:
         entry = sentences.setdefault(row["text"], {"drugs": set(), "dosages": []})
         entry["drugs"].add(row["drug"])
-        entry["dosages"].append({"drug": row["drug"], "dosage": row["dosage"]})
+        dosage_entry = {
+            "drug": row["drug"],
+            "dosage": row["dosage"],
+            "drug_start": _drug_start(row),
+        }
+        if dosage_entry not in entry["dosages"]:
+            entry["dosages"].append(dosage_entry)
     return sentences
 
 
