@@ -1,4 +1,4 @@
-.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes mlflow-ui api up down logs
+.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-false-positives mlflow-ui api up down logs
 
 setup:
 	python -m pip install --upgrade pip
@@ -32,6 +32,21 @@ eval-negatives:
 
 eval-modes:
 	python -m lablens.compare_lexicons tests/fixtures/mini_eval.json tests/fixtures/mini_eval_negatives.json tests/fixtures/mini_eval_coverage.json
+
+ade-data:
+	python -m lablens.ade_data
+
+ade-eval:
+	python -m lablens.ade_eval --track
+
+ade-eval-llm:
+	python -m lablens.ade_eval --extractor llm --track
+
+ade-eval-t5:
+	python -m lablens.ade_eval --extractor t5 --track
+
+ade-false-positives:
+	python -m lablens.ade_false_positives
 
 mlflow-ui:
 	python -m mlflow ui --backend-store-uri sqlite:///mlflow.db
