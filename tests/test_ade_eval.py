@@ -1,11 +1,15 @@
 from lablens.ade_eval import (
     bootstrap_ci,
     build_run_data,
+    compute_sample_fingerprint,
     drugs_match,
     evaluate_sentences,
     find_recall_improvements,
     format_report,
+    load_run_record,
     micro_rate,
+    resolve_sample_size,
+    save_run_record,
     score_sentence,
     select_records,
 )
@@ -317,31 +321,45 @@ def test_format_report_shows_dose_accuracy_when_present():
 
     report = format_report("rules", "test (full)", metrics)
 
-    assert "Dose accuracy (1 dosage-annotated sentences)" in report
+    assert "Dose accuracy (1 dosage-annotated sentences, 1 gold dose pairs)" in report
 
 
-def test_select_records_gives_rules_every_test_sentence():
+def test_select_records_gives_every_test_sentence_when_sample_size_is_none():
     all_records = [make_record(text=str(i)) for i in range(10)]
     for i, record in enumerate(all_records):
         record["id"] = i
     split_data = {"dev_ids": list(range(2)), "test_ids": list(range(2, 10))}
 
-    records, label = select_records(all_records, split_data, "rules")
+    records, label = select_records(all_records, split_data, None)
 
     assert len(records) == 8
     assert label == "test (full)"
 
 
-def test_select_records_samples_300_for_llm_and_t5():
+def test_select_records_draws_a_fixed_size_sample():
     all_records = [make_record(text=str(i)) for i in range(500)]
     for i, record in enumerate(all_records):
         record["id"] = i
     split_data = {"dev_ids": [], "test_ids": list(range(500))}
 
-    records, label = select_records(all_records, split_data, "t5")
+    records, label = select_records(all_records, split_data, 300)
 
     assert len(records) == 300
     assert "300" in label
+
+
+def test_select_records_same_sample_size_draws_the_identical_sentences_for_any_extractor():
+    """select_records no longer takes an extractor name -- the draw depends only on the
+    test ids, the seed, and the size, so rules/llm/t5 all see the same sample."""
+    all_records = [make_record(text=str(i)) for i in range(500)]
+    for i, record in enumerate(all_records):
+        record["id"] = i
+    split_data = {"dev_ids": [], "test_ids": list(range(500))}
+
+    records_a, _ = select_records(all_records, split_data, 300)
+    records_b, _ = select_records(all_records, split_data, 300)
+
+    assert [r["id"] for r in records_a] == [r["id"] for r in records_b]
 
 
 def test_select_records_samples_fewer_than_300_without_erroring():
@@ -350,9 +368,75 @@ def test_select_records_samples_fewer_than_300_without_erroring():
         record["id"] = i
     split_data = {"dev_ids": [], "test_ids": list(range(10))}
 
-    records, _label = select_records(all_records, split_data, "llm")
+    records, _label = select_records(all_records, split_data, 300)
 
     assert len(records) == 10
+
+
+# --- resolve_sample_size / compute_sample_fingerprint (--sample option) -----------
+
+
+def test_resolve_sample_size_defaults_to_full_for_rules_when_not_given():
+    assert resolve_sample_size(None, "rules") is None
+
+
+def test_resolve_sample_size_defaults_to_300_for_llm_and_t5_when_not_given():
+    assert resolve_sample_size(None, "llm") == 300
+    assert resolve_sample_size(None, "t5") == 300
+
+
+def test_resolve_sample_size_full_means_none_for_any_extractor():
+    assert resolve_sample_size("full", "rules") is None
+    assert resolve_sample_size("full", "t5") is None
+
+
+def test_resolve_sample_size_parses_a_number_for_any_extractor():
+    assert resolve_sample_size("300", "rules") == 300
+    assert resolve_sample_size("300", "llm") == 300
+
+
+def test_compute_sample_fingerprint_is_order_independent():
+    assert compute_sample_fingerprint([3, 1, 2]) == compute_sample_fingerprint([1, 2, 3])
+
+
+def test_compute_sample_fingerprint_differs_for_different_samples():
+    assert compute_sample_fingerprint([1, 2, 3]) != compute_sample_fingerprint([1, 2, 4])
+
+
+def test_compute_sample_fingerprint_is_deterministic():
+    assert compute_sample_fingerprint([5, 10, 15]) == compute_sample_fingerprint([5, 10, 15])
+
+
+# --- save_run_record / load_run_record --------------------------------------------
+
+
+def test_run_record_round_trips_through_disk(tmp_path):
+    metrics = evaluate_sentences(
+        [make_record(text="a", drugs=["aspirin"])], lambda text: [make_med("aspirin")]
+    )
+    path = tmp_path / "rules_abc123.json"
+
+    save_run_record(
+        path, extractor="rules", split_label="test (full)", fingerprint="abc123", metrics=metrics
+    )
+    loaded = load_run_record(path)
+
+    assert loaded["extractor"] == "rules"
+    assert loaded["fingerprint"] == "abc123"
+    assert loaded["per_sentence"][0]["id"] == 0
+    assert "per_sentence" not in loaded["metrics"]
+    assert loaded["metrics"]["recall"] == 1.0
+
+
+def test_format_report_shows_latency_percentiles():
+    metrics = evaluate_sentences(
+        [make_record(text="a", drugs=["aspirin"])], lambda text: [make_med("aspirin")]
+    )
+
+    report = format_report("rules", "test (full)", metrics)
+
+    assert "median:" in report
+    assert "p95:" in report
 
 
 def test_build_run_data_includes_core_params_and_metrics():

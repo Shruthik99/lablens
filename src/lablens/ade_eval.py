@@ -1,19 +1,25 @@
 """Evaluate an extractor's drug recall, precision vs relation-limited ADE annotations, and
 dose accuracy against ADE Corpus v2's gold drug/dosage annotations.
 
-Rules runs (fast, no model) over every test-split sentence; llm/t5 (slow, local models) run
-over a fixed random 300-sentence sample of the test split. Test is report-only: nothing here
-tunes against it. Requires data/ade/sentences.jsonl and data/ade/split.json (python -m
-lablens.ade_data first).
+Rules runs (fast, no model) over every test-split sentence by default; llm/t5 (slow, local
+models) default to a fixed random 300-sentence sample of the test split. --sample overrides
+this for any extractor: "full" for every test sentence, or a number for a fixed sample of
+that size (same seed, so e.g. "rules" and "t5" both passed --sample 300 draw the identical
+300 sentences). Test is report-only: nothing here tunes against it. Requires
+data/ade/sentences.jsonl and data/ade/split.json (python -m lablens.ade_data first). Each run
+is saved to data/ade/runs/{extractor}_{fingerprint}.json for ade_compare_runs.py.
 
-Runnable as: python -m lablens.ade_eval [--extractor {rules,llm,t5}] [--track]
+Runnable as: python -m lablens.ade_eval [--extractor {rules,llm,t5}] [--sample full|N] [--track]
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import random
 import re
+import statistics
 import sys
 import time
 from functools import partial
@@ -182,22 +188,37 @@ def bootstrap_ci(
     return lo, hi
 
 
+def _percentile(values: list[float], pct: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = min(int(pct * len(ordered)), len(ordered) - 1)
+    return ordered[index]
+
+
 def evaluate_sentences(records: list[dict[str, Any]], extract_fn: Any) -> dict[str, Any]:
     """Run extract_fn over every record, computing micro recall/precision/dose-accuracy
-    with bootstrap CIs and average time per sentence."""
+    with bootstrap CIs, gold drug-mention/dose-pair counts, and per-sentence latency (avg,
+    median, p95). "per_sentence" (each result tagged with its sentence id) is kept for
+    ade_compare_runs.py's paired bootstrap, which needs matched per-sentence data, not just
+    the aggregate rates below."""
     results = []
     durations = []
     for record in records:
         started = time.perf_counter()
         predicted = extract_fn(record["text"])
         durations.append(time.perf_counter() - started)
-        results.append(score_sentence(record, predicted))
+        result = score_sentence(record, predicted)
+        result["id"] = record["id"]
+        results.append(result)
 
     dose_results = [r for r in results if r["dose_total"] > 0]
     dose_accuracy = micro_rate(dose_results, "dose_hits", "dose_total") if dose_results else None
 
     return {
         "n_sentences": len(records),
+        "n_gold_drugs": sum(r["recall_total"] for r in results),
+        "n_gold_dose_pairs": sum(r["dose_total"] for r in results),
         "recall": micro_rate(results, "recall_hits", "recall_total"),
         "recall_ci": bootstrap_ci(results, "recall_hits", "recall_total"),
         "precision_vs_relation_limited": micro_rate(results, "precision_hits", "precision_total"),
@@ -206,6 +227,9 @@ def evaluate_sentences(records: list[dict[str, Any]], extract_fn: Any) -> dict[s
         "dose_ci": bootstrap_ci(dose_results, "dose_hits", "dose_total"),
         "n_dose_sentences": len(dose_results),
         "avg_seconds_per_sentence": sum(durations) / len(durations) if durations else 0.0,
+        "median_seconds_per_sentence": statistics.median(durations) if durations else 0.0,
+        "p95_seconds_per_sentence": _percentile(durations, 0.95),
+        "per_sentence": results,
     }
 
 
@@ -218,7 +242,10 @@ def _fmt_rate(rate: float, ci: tuple[float, float] | None) -> str:
 def format_report(extractor: str, split_label: str, metrics: dict[str, Any]) -> str:
     lines = [
         f"Extractor: {extractor}  Split: {split_label}  N sentences: {metrics['n_sentences']}",
-        f"Drug recall (main metric): {_fmt_rate(metrics['recall'], metrics['recall_ci'])}",
+        (
+            f"Drug recall (main metric, {metrics['n_gold_drugs']} gold drug mentions): "
+            f"{_fmt_rate(metrics['recall'], metrics['recall_ci'])}"
+        ),
         (
             "Drug precision vs relation-limited ADE annotations (ADE only labels drugs "
             "in an ADE/dosage relation, so an unmatched prediction may be a real, "
@@ -227,28 +254,57 @@ def format_report(extractor: str, split_label: str, metrics: dict[str, Any]) -> 
         ),
     ]
     if metrics["dose_accuracy"] is None:
-        lines.append("Dose accuracy: n/a (0 dosage-annotated sentences in this sample)")
+        lines.append(
+            "Dose accuracy: n/a (0 dosage-annotated sentences, "
+            f"{metrics['n_gold_dose_pairs']} gold dose pairs in this sample)"
+        )
     else:
         lines.append(
-            f"Dose accuracy ({metrics['n_dose_sentences']} dosage-annotated sentences): "
+            f"Dose accuracy ({metrics['n_dose_sentences']} dosage-annotated sentences, "
+            f"{metrics['n_gold_dose_pairs']} gold dose pairs): "
             f"{_fmt_rate(metrics['dose_accuracy'], metrics['dose_ci'])}"
         )
-    lines.append(f"Avg seconds/sentence: {metrics['avg_seconds_per_sentence']:.3f}")
+    lines.append(
+        f"Latency/sentence -- avg: {metrics['avg_seconds_per_sentence']:.3f}s  "
+        f"median: {metrics['median_seconds_per_sentence']:.3f}s  "
+        f"p95: {metrics['p95_seconds_per_sentence']:.3f}s"
+    )
     return "\n".join(lines)
 
 
+def resolve_sample_size(sample_arg: str | None, extractor: str) -> int | None:
+    """None means "every test sentence". sample_arg is the --sample CLI value: "full",
+    a number, or not given at all (preserves the original per-extractor default: full for
+    rules, LLM_T5_SAMPLE_SIZE for llm/t5)."""
+    if sample_arg is None:
+        return None if extractor == "rules" else LLM_T5_SAMPLE_SIZE
+    if sample_arg == "full":
+        return None
+    return int(sample_arg)
+
+
 def select_records(
-    all_records: list[dict[str, Any]], split_data: dict[str, Any], extractor: str
+    all_records: list[dict[str, Any]], split_data: dict[str, Any], sample_size: int | None
 ) -> tuple[list[dict[str, Any]], str]:
-    """Rules evaluates every test-split sentence; llm/t5 get a fixed random 300-sample of
-    the test split (slow local models)."""
+    """sample_size=None means every test-split sentence; otherwise a fixed random sample
+    (SAMPLE_SEED) of that size, usable for any extractor -- e.g. "rules" and "t5" on the
+    same --sample 300 draw the identical 300 sentences, since the draw depends only on the
+    test-split ids, the seed, and the size, never on which extractor is running."""
     test_ids = set(split_data["test_ids"])
     test_records = [r for r in all_records if r["id"] in test_ids]
-    if extractor == "rules":
+    if sample_size is None:
         return test_records, "test (full)"
-    sample_size = min(LLM_T5_SAMPLE_SIZE, len(test_records))
-    sample = random.Random(SAMPLE_SEED).sample(test_records, sample_size)
-    return sample, f"test (random {sample_size}-sample)"
+    n = min(sample_size, len(test_records))
+    sample = random.Random(SAMPLE_SEED).sample(test_records, n)
+    return sample, f"test (random {n}-sample)"
+
+
+def compute_sample_fingerprint(sentence_ids: list[int]) -> str:
+    """Short, deterministic fingerprint of a sentence sample (order-independent), so
+    ade_compare_runs.py can confirm two logged runs evaluated the exact same sentences
+    before computing a paired difference."""
+    joined = ",".join(str(i) for i in sorted(sentence_ids))
+    return hashlib.sha256(joined.encode()).hexdigest()[:12]
 
 
 def build_run_data(
@@ -259,6 +315,7 @@ def build_run_data(
     sentences_sha256: str,
     split_file_sha256: str,
     git_commit: str | None,
+    sample_fingerprint: str | None = None,
     model: str | None = None,
     model_dir: str | None = None,
 ) -> dict[str, Any]:
@@ -272,6 +329,8 @@ def build_run_data(
         "sentences_sha256": sentences_sha256,
         "split_file_sha256": split_file_sha256,
     }
+    if sample_fingerprint is not None:
+        params["sample_fingerprint"] = sample_fingerprint
     if git_commit:
         params["git_commit"] = git_commit
     if model is not None:
@@ -282,7 +341,11 @@ def build_run_data(
     run_metrics: dict[str, Any] = {
         "drug_recall": metrics["recall"],
         "drug_precision_vs_relation_limited": metrics["precision_vs_relation_limited"],
+        "n_gold_drugs": metrics["n_gold_drugs"],
+        "n_gold_dose_pairs": metrics["n_gold_dose_pairs"],
         "avg_seconds_per_sentence": metrics["avg_seconds_per_sentence"],
+        "median_seconds_per_sentence": metrics["median_seconds_per_sentence"],
+        "p95_seconds_per_sentence": metrics["p95_seconds_per_sentence"],
         "n_dose_sentences": metrics["n_dose_sentences"],
     }
     if metrics["recall_ci"] is not None:
@@ -308,6 +371,7 @@ def log_mlflow_run(
     sentences_path: Path,
     split_path: Path,
     *,
+    sample_fingerprint: str | None = None,
     model: str | None = None,
     model_dir: str | None = None,
 ) -> None:
@@ -322,6 +386,7 @@ def log_mlflow_run(
         sentences_sha256=_sha256_file(str(sentences_path)),
         split_file_sha256=_sha256_file(str(split_path)),
         git_commit=_git_commit(),
+        sample_fingerprint=sample_fingerprint,
         model=model,
         model_dir=model_dir,
     )
@@ -333,9 +398,48 @@ def log_mlflow_run(
         mlflow.log_metrics(run_data["metrics"])
 
 
+def save_run_record(
+    path: Path, *, extractor: str, split_label: str, fingerprint: str, metrics: dict[str, Any]
+) -> None:
+    """Save this run's per-sentence results (keyed by sentence id) alongside its aggregate
+    metrics, for ade_compare_runs.py -- a paired bootstrap needs matched per-sentence data
+    from two runs, not just their aggregate rates."""
+    record = {
+        "extractor": extractor,
+        "split_label": split_label,
+        "fingerprint": fingerprint,
+        "metrics": {k: v for k, v in metrics.items() if k != "per_sentence"},
+        "per_sentence": metrics["per_sentence"],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(record, f)
+
+
+def load_run_record(path: Path) -> dict[str, Any]:
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _sample_arg_type(value: str) -> str:
+    if value != "full":
+        int(value)  # raises ValueError -> argparse reports a clean usage error
+    return value
+
+
 def main(argv: list[str] | None = None) -> dict[str, Any]:
     parser = argparse.ArgumentParser(description="Evaluate an extractor against ADE Corpus v2.")
     parser.add_argument("--extractor", choices=["rules", "llm", "t5"], default="rules")
+    parser.add_argument(
+        "--sample",
+        type=_sample_arg_type,
+        default=None,
+        help=(
+            "'full' for every test sentence, or a number for a fixed random sample (seed "
+            f"{SAMPLE_SEED}), for any extractor. Default: full for rules, "
+            f"{LLM_T5_SAMPLE_SIZE} for llm/t5."
+        ),
+    )
     parser.add_argument(
         "--model", default="qwen3:4b", help="Ollama model to use when --extractor=llm."
     )
@@ -368,7 +472,9 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     all_records = load_sentences(sentences_path)
     split_data = load_split(split_path)
 
-    records, split_label = select_records(all_records, split_data, args.extractor)
+    sample_size = resolve_sample_size(args.sample, args.extractor)
+    records, split_label = select_records(all_records, split_data, sample_size)
+    fingerprint = compute_sample_fingerprint([r["id"] for r in records])
 
     if args.extractor == "llm":
         extract_fn = partial(extract_llm.extract, model=args.model)
@@ -380,6 +486,17 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
 
     metrics = evaluate_sentences(records, extract_fn)
     print(format_report(args.extractor, split_label, metrics))
+    print(f"Sample fingerprint: {fingerprint} ({len(records)} sentences)")
+
+    run_record_path = args.data_dir / "runs" / f"{args.extractor}_{fingerprint}.json"
+    save_run_record(
+        run_record_path,
+        extractor=args.extractor,
+        split_label=split_label,
+        fingerprint=fingerprint,
+        metrics=metrics,
+    )
+    print(f"Saved run record to {run_record_path} (for ade_compare_runs.py)")
 
     if args.track:
         log_mlflow_run(
@@ -388,6 +505,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             metrics,
             sentences_path,
             split_path,
+            sample_fingerprint=fingerprint,
             model=args.model if args.extractor == "llm" else None,
             model_dir=args.model_dir if args.extractor == "t5" else None,
         )
