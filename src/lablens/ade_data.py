@@ -8,7 +8,8 @@ stated on its dataset page; see DATA_LICENSES.md -- local evaluation only, never
 Privacy: only the public ADE Corpus v2 and augmented-clinical-notes datasets are fetched.
 No document text is ever sent anywhere else.
 
-Runnable as: python -m lablens.ade_data [--out data/ade]
+Runnable as: python -m lablens.ade_data [--out data/ade] [--n 500] [--seed 42]
+    [--dev-frac 0.2] [--ade-revision <sha>] [--notes-revision <sha>]
 """
 
 from __future__ import annotations
@@ -29,11 +30,18 @@ from lablens.splits import HELD_OUT_NOTE_INDEXES
 ADE_DATASET = "ade-benchmark-corpus/ade_corpus_v2"
 ADE_RELATION_CONFIG = "Ade_corpus_v2_drug_ade_relation"
 ADE_DOSAGE_CONFIG = "Ade_corpus_v2_drug_dosage_relation"
+NOTES_DATASET = "AGBonnet/augmented-clinical-notes"
 
 DEV_FRAC = 0.2
 SPLIT_SEED = 42
 TRAINING_SAMPLE_N = 500
 TRAINING_SAMPLE_SEED = 42
+
+# Pinned HF Hub commit SHAs so an upstream dataset update can't silently change pipeline
+# output between runs; override via --ade-revision/--notes-revision (or params.yaml) to
+# deliberately bump them.
+ADE_REVISION = "4ba01c71687dd7c996597042449448ea312126cf"
+NOTES_REVISION = "c1cb55e3fb2a08bef749c0de59500ef97ca582b6"
 
 # Same sentence boundary rule as extract_rules._SENTENCE_BREAK_RE: punctuation followed by
 # whitespace, so a decimal dose is never split.
@@ -171,12 +179,12 @@ def _write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
         f.writelines(json.dumps(record) + "\n" for record in records)
 
 
-def _training_sentences(n: int, seed: int) -> list[str]:
+def _training_sentences(n: int, seed: int, revision: str | None = None) -> list[str]:
     """Rebuild the same note sample prepare_t5_data/audit_weak_labels use (same --n/--seed,
     held-out notes already excluded), split into sentences, for the leakage check."""
     from datasets import load_dataset
 
-    dataset = load_dataset("AGBonnet/augmented-clinical-notes", split="train")
+    dataset = load_dataset(NOTES_DATASET, split="train", revision=revision)
     dataset = dataset.shuffle(seed=seed)
 
     sentences: list[str] = []
@@ -197,20 +205,52 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--out", type=Path, default=Path("data/ade"), help="Output directory (default: data/ade)."
     )
+    parser.add_argument(
+        "--n",
+        type=int,
+        default=TRAINING_SAMPLE_N,
+        help="Number of training notes to rebuild for the leakage check (default: 500).",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=TRAINING_SAMPLE_SEED,
+        help="Shuffle seed for the training-sample rebuild (default: 42).",
+    )
+    parser.add_argument(
+        "--dev-frac",
+        type=float,
+        default=DEV_FRAC,
+        help="Fraction of sentences held out for dev (default: 0.2).",
+    )
+    parser.add_argument(
+        "--ade-revision",
+        default=ADE_REVISION,
+        help="HF Hub commit SHA to pin ade_corpus_v2 to.",
+    )
+    parser.add_argument(
+        "--notes-revision",
+        default=NOTES_REVISION,
+        help="HF Hub commit SHA to pin augmented-clinical-notes to.",
+    )
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     from datasets import load_dataset
 
-    ade_rows = list(load_dataset(ADE_DATASET, ADE_RELATION_CONFIG, split="train"))
-    dosage_rows = list(load_dataset(ADE_DATASET, ADE_DOSAGE_CONFIG, split="train"))
+    ade_rows = list(
+        load_dataset(ADE_DATASET, ADE_RELATION_CONFIG, split="train", revision=args.ade_revision)
+    )
+    dosage_rows = list(
+        load_dataset(ADE_DATASET, ADE_DOSAGE_CONFIG, split="train", revision=args.ade_revision)
+    )
     print(f"{ADE_RELATION_CONFIG}: {len(ade_rows)} rows")
     print(f"{ADE_DOSAGE_CONFIG}: {len(dosage_rows)} rows")
 
     grouped = group_by_sentence(ade_rows, dosage_rows)
     print(f"Unique sentences: {len(grouped)}")
 
-    print(f"Rebuilding the {TRAINING_SAMPLE_N}-note training sample for the leakage check...")
-    training_sentences = _training_sentences(TRAINING_SAMPLE_N, TRAINING_SAMPLE_SEED)
+    print(f"Rebuilding the {args.n}-note training sample for the leakage check...")
+    training_sentences = _training_sentences(args.n, args.seed, revision=args.notes_revision)
     leaks = find_leaked_sentences(list(grouped), training_sentences)
     print(f"Leaked sentences (exact or near-duplicate with training data): {len(leaks)}")
     for ade_text, info in list(leaks.items())[:5]:
@@ -227,11 +267,17 @@ def main(argv: list[str] | None = None) -> None:
     sentences_path = args.out / "sentences.jsonl"
     _write_jsonl(sentences_path, records)
 
-    dev_ids, test_ids = make_split([r["id"] for r in records])
+    dev_ids, test_ids = make_split([r["id"] for r in records], dev_frac=args.dev_frac)
     split_path = args.out / "split.json"
     with open(split_path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(
-            {"seed": SPLIT_SEED, "dev_frac": DEV_FRAC, "dev_ids": dev_ids, "test_ids": test_ids}, f
+            {
+                "seed": SPLIT_SEED,
+                "dev_frac": args.dev_frac,
+                "dev_ids": dev_ids,
+                "test_ids": test_ids,
+            },
+            f,
         )
     print(f"Dev: {len(dev_ids)}  Test: {len(test_ids)}")
 

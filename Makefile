@@ -1,4 +1,4 @@
-.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check mlflow-ui api up down logs
+.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check mlflow-ui api up down logs pipeline data-push
 
 setup:
 	python -m pip install --upgrade pip
@@ -83,3 +83,9 @@ down:
 
 logs:
 	docker compose logs -f
+
+pipeline:
+	dvc repro
+
+data-push:
+	dvc push
