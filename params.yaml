@@ -1,0 +1,9 @@
+n: 500
+seed: 42
+val_frac: 0.1
+max_input_tokens: 768
+ade:
+  dev_frac: 0.2
+hf_revisions:
+  augmented_clinical_notes: c1cb55e3fb2a08bef749c0de59500ef97ca582b6
+  ade_corpus_v2: 4ba01c71687dd7c996597042449448ea312126cf

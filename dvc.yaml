@@ -1,0 +1,80 @@
+stages:
+  ade_data:
+    cmd: >-
+      python -m lablens.ade_data --out data/ade
+      --n ${n} --seed ${seed} --dev-frac ${ade.dev_frac}
+      --ade-revision ${hf_revisions.ade_corpus_v2}
+      --notes-revision ${hf_revisions.augmented_clinical_notes}
+    deps:
+      - src/lablens/ade_data.py
+      - src/lablens/grounding.py
+      - src/lablens/prepare_t5_data.py
+      - src/lablens/splits.py
+    params:
+      - n
+      - seed
+      - ade.dev_frac
+      - hf_revisions.ade_corpus_v2
+      - hf_revisions.augmented_clinical_notes
+    outs:
+      - data/ade/sentences.jsonl
+      - data/ade/split.json
+      - data/ade/leakage_report.json
+
+  prepare_t5:
+    cmd: >-
+      python -m lablens.prepare_t5_data --out data/t5
+      --n ${n} --seed ${seed} --val-frac ${val_frac}
+      --max-input-tokens ${max_input_tokens}
+      --notes-revision ${hf_revisions.augmented_clinical_notes}
+    deps:
+      - src/lablens/prepare_t5_data.py
+      - src/lablens/extract_rules.py
+      - src/lablens/grounding.py
+      - src/lablens/schema.py
+      - src/lablens/splits.py
+      - src/lablens/t5_format.py
+    params:
+      - n
+      - seed
+      - val_frac
+      - max_input_tokens
+      - hf_revisions.augmented_clinical_notes
+    outs:
+      - data/t5/train.jsonl
+      - data/t5/val.jsonl
+
+  validate:
+    cmd: >-
+      python -m lablens.validate_data --t5-dir data/t5 --ade-dir data/ade
+      --out reports/validation_report.json
+    deps:
+      - data/t5/train.jsonl
+      - data/t5/val.jsonl
+      - data/ade/sentences.jsonl
+      - data/ade/split.json
+      - src/lablens/validate_data.py
+      - src/lablens/t5_format.py
+    outs:
+      - reports/validation_report.json:
+          cache: false
+
+  data_report:
+    cmd: >-
+      python -m lablens.data_report --t5-dir data/t5 --ade-dir data/ade
+      --ade-revision ${hf_revisions.ade_corpus_v2}
+      --notes-revision ${hf_revisions.augmented_clinical_notes}
+      --out reports/data_report.json
+    deps:
+      - data/t5/train.jsonl
+      - data/t5/val.jsonl
+      - data/ade/split.json
+      - reports/validation_report.json
+      - src/lablens/data_report.py
+      - src/lablens/t5_format.py
+    params:
+      - hf_revisions.ade_corpus_v2
+      - hf_revisions.augmented_clinical_notes
+    metrics:
+      - reports/data_report.json:
+          cache: false

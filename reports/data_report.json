@@ -1,0 +1,17 @@
+{
+  "t5": {
+    "total_examples": 500,
+    "total_unique_medications": 947,
+    "share_with_strength": 0.5100316789862724,
+    "share_with_route": 0.0908130939809926,
+    "share_with_frequency": 0.33368532206969376
+  },
+  "ade_split": {
+    "dev_size": 854,
+    "test_size": 3417
+  },
+  "hf_revisions": {
+    "ade_corpus_v2": "4ba01c71687dd7c996597042449448ea312126cf",
+    "augmented_clinical_notes": "c1cb55e3fb2a08bef749c0de59500ef97ca582b6"
+  }
+}

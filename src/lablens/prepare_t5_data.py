@@ -9,7 +9,8 @@ The weak label combines two sources over the same truncated note text: GPT-4's
 "treatments" (source A, mapped/grounded below) and lablens.extract_rules.extract in its
 default lexicon mode (source B). See merge_medications for how they're combined.
 
-Runnable as: python -m lablens.prepare_t5_data [--n 500] [--seed 42] [--val-frac 0.1] [--out data/t5]
+Runnable as: python -m lablens.prepare_t5_data [--n 500] [--seed 42] [--val-frac 0.1]
+    [--max-input-tokens 768] [--notes-revision <sha>] [--out data/t5]
 """
 
 from __future__ import annotations
@@ -30,6 +31,11 @@ from lablens.t5_format import linearize_medications, parse_medications
 
 _FLAN_T5_TOKENIZER = "google/flan-t5-base"
 _MAX_INPUT_TOKENS = 768
+NOTES_DATASET = "AGBonnet/augmented-clinical-notes"
+
+# Pinned HF Hub commit SHA so an upstream dataset update can't silently change pipeline
+# output between runs; override via --notes-revision (or params.yaml) to deliberately bump it.
+NOTES_REVISION = "c1cb55e3fb2a08bef749c0de59500ef97ca582b6"
 
 _TRAILING_PARENTHETICAL_RE = re.compile(r"\(([^()]+)\)\s*$")
 
@@ -327,13 +333,15 @@ def _iter_examples(
     seed: int,
     stats: GroundingStats | None = None,
     merge_stats: MergeStats | None = None,
+    max_input_tokens: int = _MAX_INPUT_TOKENS,
+    notes_revision: str | None = None,
 ) -> list[dict[str, str]]:
     """Load the dataset, skip held-out notes, truncate, ground/merge, and collect n examples."""
     from datasets import load_dataset
     from transformers import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(_FLAN_T5_TOKENIZER)
-    dataset = load_dataset("AGBonnet/augmented-clinical-notes", split="train")
+    dataset = load_dataset(NOTES_DATASET, split="train", revision=notes_revision)
     dataset = dataset.shuffle(seed=seed)
 
     examples = []
@@ -345,13 +353,13 @@ def _iter_examples(
 
         note_text = _fix_literal_newlines(row["note"])
         input_text = _truncate_to_tokens(
-            tokenizer, "extract medications: " + note_text, _MAX_INPUT_TOKENS
+            tokenizer, "extract medications: " + note_text, max_input_tokens
         )
         gpt_meds = ground_target_medications(gpt_meds, input_text, stats)
 
         # Rules extractor runs on the note alone, without the T5 prefix: the prefix isn't
         # part of the clinical text and only this call's line/sentence boundaries matter.
-        rules_text = _truncate_to_tokens(tokenizer, note_text, _MAX_INPUT_TOKENS)
+        rules_text = _truncate_to_tokens(tokenizer, note_text, max_input_tokens)
         rule_meds = extract_rules.extract(rules_text, mode=_MERGE_LEXICON_MODE)
 
         medications = merge_medications(gpt_meds, rule_meds, merge_stats)
@@ -425,13 +433,31 @@ def main(argv: list[str] | None = None) -> None:
         help="Fraction of examples held out for validation (default: 0.1).",
     )
     parser.add_argument(
+        "--max-input-tokens",
+        type=int,
+        default=_MAX_INPUT_TOKENS,
+        help="Truncate note input to at most this many tokens (default: 768).",
+    )
+    parser.add_argument(
+        "--notes-revision",
+        default=NOTES_REVISION,
+        help="HF Hub commit SHA to pin augmented-clinical-notes to.",
+    )
+    parser.add_argument(
         "--out", default="data/t5", help="Output directory for train.jsonl/val.jsonl."
     )
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     stats = GroundingStats()
     merge_stats = MergeStats()
-    examples = _iter_examples(args.n, args.seed, stats, merge_stats)
+    examples = _iter_examples(
+        args.n,
+        args.seed,
+        stats,
+        merge_stats,
+        max_input_tokens=args.max_input_tokens,
+        notes_revision=args.notes_revision,
+    )
     _report(examples, stats, merge_stats)
 
     n_val = round(len(examples) * args.val_frac)

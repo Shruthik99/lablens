@@ -1,0 +1,162 @@
+schema: '2.0'
+stages:
+  ade_data:
+    cmd: python -m lablens.ade_data --out data/ade --n 500 --seed 42 --dev-frac 
+      0.2 --ade-revision 4ba01c71687dd7c996597042449448ea312126cf 
+      --notes-revision c1cb55e3fb2a08bef749c0de59500ef97ca582b6
+    deps:
+    - path: src/lablens/ade_data.py
+      hash: md5
+      md5: 9e8af66fcffaa099b67fb576c726fa37
+      size: 11324
+    - path: src/lablens/grounding.py
+      hash: md5
+      md5: d87c8a627d0ea423a99a5b08aad5d8c4
+      size: 2137
+    - path: src/lablens/prepare_t5_data.py
+      hash: md5
+      md5: d9b637c43f5235d1a52e97378cde085c
+      size: 18777
+    - path: src/lablens/splits.py
+      hash: md5
+      md5: 56479621b32d2b307527fffc63793e13
+      size: 593
+    params:
+      params.yaml:
+        ade.dev_frac: 0.2
+        hf_revisions.ade_corpus_v2: 4ba01c71687dd7c996597042449448ea312126cf
+        hf_revisions.augmented_clinical_notes: 
+          c1cb55e3fb2a08bef749c0de59500ef97ca582b6
+        n: 500
+        seed: 42
+    outs:
+    - path: data/ade/leakage_report.json
+      hash: md5
+      md5: d751713988987e9331980363e24189ce
+      size: 2
+    - path: data/ade/sentences.jsonl
+      hash: md5
+      md5: 43b9b644cd8a500af7e2513ca3a80ee8
+      size: 871950
+    - path: data/ade/split.json
+      hash: md5
+      md5: ed5f209b95350a7483552e9df87a5969
+      size: 24572
+  prepare_t5:
+    cmd: python -m lablens.prepare_t5_data --out data/t5 --n 500 --seed 42 
+      --val-frac 0.1 --max-input-tokens 768 --notes-revision 
+      c1cb55e3fb2a08bef749c0de59500ef97ca582b6
+    deps:
+    - path: src/lablens/extract_rules.py
+      hash: md5
+      md5: 69330ec77156651e2d7d0fcdfbf66107
+      size: 27505
+    - path: src/lablens/grounding.py
+      hash: md5
+      md5: d87c8a627d0ea423a99a5b08aad5d8c4
+      size: 2137
+    - path: src/lablens/prepare_t5_data.py
+      hash: md5
+      md5: d9b637c43f5235d1a52e97378cde085c
+      size: 18777
+    - path: src/lablens/schema.py
+      hash: md5
+      md5: 89d69f393bc9279e341983541863ea18
+      size: 1645
+    - path: src/lablens/splits.py
+      hash: md5
+      md5: 56479621b32d2b307527fffc63793e13
+      size: 593
+    - path: src/lablens/t5_format.py
+      hash: md5
+      md5: d8f865fcf6436863205cf43bf3faf800
+      size: 2605
+    params:
+      params.yaml:
+        hf_revisions.augmented_clinical_notes: 
+          c1cb55e3fb2a08bef749c0de59500ef97ca582b6
+        max_input_tokens: 768
+        n: 500
+        seed: 42
+        val_frac: 0.1
+    outs:
+    - path: data/t5/train.jsonl
+      hash: md5
+      md5: 7ae548544ceef0470b5eaee605d31d43
+      size: 982759
+    - path: data/t5/val.jsonl
+      hash: md5
+      md5: 72394370dd9a16fc8155db1954e80817
+      size: 109211
+  validate:
+    cmd: python -m lablens.validate_data --t5-dir data/t5 --ade-dir data/ade 
+      --out reports/validation_report.json
+    deps:
+    - path: data/ade/sentences.jsonl
+      hash: md5
+      md5: 43b9b644cd8a500af7e2513ca3a80ee8
+      size: 871950
+    - path: data/ade/split.json
+      hash: md5
+      md5: ed5f209b95350a7483552e9df87a5969
+      size: 24572
+    - path: data/t5/train.jsonl
+      hash: md5
+      md5: 7ae548544ceef0470b5eaee605d31d43
+      size: 982759
+    - path: data/t5/val.jsonl
+      hash: md5
+      md5: 72394370dd9a16fc8155db1954e80817
+      size: 109211
+    - path: src/lablens/t5_format.py
+      hash: md5
+      md5: d8f865fcf6436863205cf43bf3faf800
+      size: 2605
+    - path: src/lablens/validate_data.py
+      hash: md5
+      md5: 4cb74f9bf7df0c11919ccf7cd7b64418
+      size: 5453
+    outs:
+    - path: reports/validation_report.json
+      hash: md5
+      md5: 358bc8b473316eae89e171a74f354231
+      size: 36
+  data_report:
+    cmd: python -m lablens.data_report --t5-dir data/t5 --ade-dir data/ade 
+      --ade-revision 4ba01c71687dd7c996597042449448ea312126cf --notes-revision 
+      c1cb55e3fb2a08bef749c0de59500ef97ca582b6 --out reports/data_report.json
+    deps:
+    - path: data/ade/split.json
+      hash: md5
+      md5: ed5f209b95350a7483552e9df87a5969
+      size: 24572
+    - path: data/t5/train.jsonl
+      hash: md5
+      md5: 7ae548544ceef0470b5eaee605d31d43
+      size: 982759
+    - path: data/t5/val.jsonl
+      hash: md5
+      md5: 72394370dd9a16fc8155db1954e80817
+      size: 109211
+    - path: reports/validation_report.json
+      hash: md5
+      md5: 358bc8b473316eae89e171a74f354231
+      size: 36
+    - path: src/lablens/data_report.py
+      hash: md5
+      md5: 449542831040db77c8a1037048521640
+      size: 3305
+    - path: src/lablens/t5_format.py
+      hash: md5
+      md5: d8f865fcf6436863205cf43bf3faf800
+      size: 2605
+    params:
+      params.yaml:
+        hf_revisions.ade_corpus_v2: 4ba01c71687dd7c996597042449448ea312126cf
+        hf_revisions.augmented_clinical_notes: 
+          c1cb55e3fb2a08bef749c0de59500ef97ca582b6
+    outs:
+    - path: reports/data_report.json
+      hash: md5
+      md5: 7205cc7c29aef977facd182e8df2471f
+      size: 450
