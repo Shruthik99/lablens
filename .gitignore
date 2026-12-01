@@ -1,6 +1,9 @@
 # Project data
 data/
 
+# Airflow runtime logs (bind-mounted from airflow/docker-compose.yml)
+airflow/logs/
+
 # Trained model checkpoints
 models/
 
@@ -228,8 +231,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-
-docs/ai-usage.md
 
 .claude/settings.local.json
 
