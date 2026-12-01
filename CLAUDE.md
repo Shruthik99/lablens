@@ -8,7 +8,9 @@ make setup | make lint | make test
 - Never edit anything in data/gold/ or tests/fixtures/expected/
 - Never change metric thresholds or delete tests to make CI pass
 - Small changes only; explain what you changed
-- No real patient data anywhere in this repo
+- No identifiable or unauthorized patient data. Published, de-identified research
+  datasets may be used locally for evaluation only: never committed, never sent to
+  external services.
 - Never send document text to external APIs; use the local model
 
 ## Hook-enforced protections

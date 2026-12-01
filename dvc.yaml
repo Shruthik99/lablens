@@ -44,15 +44,38 @@ stages:
       - data/t5/train.jsonl
       - data/t5/val.jsonl
 
+  glaucoma_data:
+    cmd: >-
+      python -m lablens.glaucoma_data --out data/glaucoma
+      --repo ${glaucoma.repo} --revision ${glaucoma.revision}
+      --expected-blob-sha1 ${glaucoma.expected_annotations_blob_sha1}
+      --note-match-min-chars ${glaucoma.note_match_min_chars}
+      --quality-report reports/glaucoma_quality_report.json
+    deps:
+      - src/lablens/glaucoma_data.py
+    params:
+      - glaucoma.repo
+      - glaucoma.revision
+      - glaucoma.expected_annotations_blob_sha1
+      - glaucoma.note_match_min_chars
+    outs:
+      - data/glaucoma/sentences_original.jsonl
+      - data/glaucoma/sentences_deduplicated.jsonl
+    metrics:
+      - reports/glaucoma_quality_report.json:
+          cache: false
+
   validate:
     cmd: >-
       python -m lablens.validate_data --t5-dir data/t5 --ade-dir data/ade
-      --out reports/validation_report.json
+      --glaucoma-dir data/glaucoma --out reports/validation_report.json
     deps:
       - data/t5/train.jsonl
       - data/t5/val.jsonl
       - data/ade/sentences.jsonl
       - data/ade/split.json
+      - data/glaucoma/sentences_original.jsonl
+      - data/glaucoma/sentences_deduplicated.jsonl
       - src/lablens/validate_data.py
       - src/lablens/t5_format.py
     outs:
@@ -62,19 +85,25 @@ stages:
   data_report:
     cmd: >-
       python -m lablens.data_report --t5-dir data/t5 --ade-dir data/ade
+      --glaucoma-dir data/glaucoma
       --ade-revision ${hf_revisions.ade_corpus_v2}
       --notes-revision ${hf_revisions.augmented_clinical_notes}
+      --glaucoma-repo ${glaucoma.repo} --glaucoma-revision ${glaucoma.revision}
       --out reports/data_report.json
     deps:
       - data/t5/train.jsonl
       - data/t5/val.jsonl
       - data/ade/split.json
+      - data/glaucoma/sentences_original.jsonl
+      - data/glaucoma/sentences_deduplicated.jsonl
       - reports/validation_report.json
       - src/lablens/data_report.py
       - src/lablens/t5_format.py
     params:
       - hf_revisions.ade_corpus_v2
       - hf_revisions.augmented_clinical_notes
+      - glaucoma.repo
+      - glaucoma.revision
     metrics:
       - reports/data_report.json:
           cache: false

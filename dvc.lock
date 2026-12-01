@@ -90,7 +90,7 @@ stages:
       size: 109211
   validate:
     cmd: python -m lablens.validate_data --t5-dir data/t5 --ade-dir data/ade 
-      --out reports/validation_report.json
+      --glaucoma-dir data/glaucoma --out reports/validation_report.json
     deps:
     - path: data/ade/sentences.jsonl
       hash: md5
@@ -100,6 +100,14 @@ stages:
       hash: md5
       md5: ed5f209b95350a7483552e9df87a5969
       size: 24572
+    - path: data/glaucoma/sentences_deduplicated.jsonl
+      hash: md5
+      md5: e4bddc582cd24ef3adc536a42bd39e4e
+      size: 663613
+    - path: data/glaucoma/sentences_original.jsonl
+      hash: md5
+      md5: a06565c700f1024441f55d826d8340f0
+      size: 789923
     - path: data/t5/train.jsonl
       hash: md5
       md5: 7ae548544ceef0470b5eaee605d31d43
@@ -114,8 +122,8 @@ stages:
       size: 2605
     - path: src/lablens/validate_data.py
       hash: md5
-      md5: 4cb74f9bf7df0c11919ccf7cd7b64418
-      size: 5453
+      md5: 844a60049af97a0211ce8d1c57821e78
+      size: 8534
     outs:
     - path: reports/validation_report.json
       hash: md5
@@ -123,13 +131,24 @@ stages:
       size: 36
   data_report:
     cmd: python -m lablens.data_report --t5-dir data/t5 --ade-dir data/ade 
-      --ade-revision 4ba01c71687dd7c996597042449448ea312126cf --notes-revision 
-      c1cb55e3fb2a08bef749c0de59500ef97ca582b6 --out reports/data_report.json
+      --glaucoma-dir data/glaucoma --ade-revision 
+      4ba01c71687dd7c996597042449448ea312126cf --notes-revision 
+      c1cb55e3fb2a08bef749c0de59500ef97ca582b6 --glaucoma-repo 
+      jche253/Glaucoma_Med_Dataset --glaucoma-revision 
+      15e67ea86ed0678425ec0948032f3fe9f77f30db --out reports/data_report.json
     deps:
     - path: data/ade/split.json
       hash: md5
       md5: ed5f209b95350a7483552e9df87a5969
       size: 24572
+    - path: data/glaucoma/sentences_deduplicated.jsonl
+      hash: md5
+      md5: e4bddc582cd24ef3adc536a42bd39e4e
+      size: 663613
+    - path: data/glaucoma/sentences_original.jsonl
+      hash: md5
+      md5: a06565c700f1024441f55d826d8340f0
+      size: 789923
     - path: data/t5/train.jsonl
       hash: md5
       md5: 7ae548544ceef0470b5eaee605d31d43
@@ -144,19 +163,52 @@ stages:
       size: 36
     - path: src/lablens/data_report.py
       hash: md5
-      md5: 449542831040db77c8a1037048521640
-      size: 3305
+      md5: 76c4bc2b3969635a870bd65dfcc7b933
+      size: 5674
     - path: src/lablens/t5_format.py
       hash: md5
       md5: d8f865fcf6436863205cf43bf3faf800
       size: 2605
     params:
       params.yaml:
+        glaucoma.repo: jche253/Glaucoma_Med_Dataset
+        glaucoma.revision: 15e67ea86ed0678425ec0948032f3fe9f77f30db
         hf_revisions.ade_corpus_v2: 4ba01c71687dd7c996597042449448ea312126cf
         hf_revisions.augmented_clinical_notes: 
           c1cb55e3fb2a08bef749c0de59500ef97ca582b6
     outs:
     - path: reports/data_report.json
       hash: md5
-      md5: 7205cc7c29aef977facd182e8df2471f
-      size: 450
+      md5: 5fe1fac9d90a1007d78bd56319e1f156
+      size: 1282
+  glaucoma_data:
+    cmd: python -m lablens.glaucoma_data --out data/glaucoma --repo 
+      jche253/Glaucoma_Med_Dataset --revision 
+      15e67ea86ed0678425ec0948032f3fe9f77f30db --expected-blob-sha1 
+      b25b418be604145bdb6833fece0c9eb28f0eee08 --note-match-min-chars 15 
+      --quality-report reports/glaucoma_quality_report.json
+    deps:
+    - path: src/lablens/glaucoma_data.py
+      hash: md5
+      md5: 38b4d0abca2baccbc7e6f19117a288da
+      size: 24931
+    params:
+      params.yaml:
+        glaucoma.expected_annotations_blob_sha1: 
+          b25b418be604145bdb6833fece0c9eb28f0eee08
+        glaucoma.note_match_min_chars: 15
+        glaucoma.repo: jche253/Glaucoma_Med_Dataset
+        glaucoma.revision: 15e67ea86ed0678425ec0948032f3fe9f77f30db
+    outs:
+    - path: data/glaucoma/sentences_deduplicated.jsonl
+      hash: md5
+      md5: e4bddc582cd24ef3adc536a42bd39e4e
+      size: 663613
+    - path: data/glaucoma/sentences_original.jsonl
+      hash: md5
+      md5: a06565c700f1024441f55d826d8340f0
+      size: 789923
+    - path: reports/glaucoma_quality_report.json
+      hash: md5
+      md5: ff16ca2b299cc67cd577cbd8f4f32d80
+      size: 2788

@@ -1,9 +1,10 @@
 """Weekly DAG that runs the Lab Lens DVC data pipeline and pushes results.
 
-Mirrors the dependency graph in dvc.yaml: ade_data and prepare_t5 don't depend on each
-other, both feed validate (which depends on both stages' outputs), and validate feeds
-data_report (which depends on validate's report). A failure anywhere stops everything
-downstream via Airflow's default all_success trigger rule -- no special config needed.
+Mirrors the dependency graph in dvc.yaml: ade_data, prepare_t5, and glaucoma_data don't
+depend on each other or on one another's outputs, all three feed validate (which depends
+on all three stages' outputs), and validate feeds data_report (which depends on
+validate's report). A failure anywhere stops everything downstream via Airflow's default
+all_success trigger rule -- no special config needed.
 """
 
 import json
@@ -44,6 +45,10 @@ with DAG(
         task_id="prepare_t5",
         bash_command=f"cd {REPO_DIR} && dvc repro prepare_t5",
     )
+    glaucoma_data = BashOperator(
+        task_id="glaucoma_data",
+        bash_command=f"cd {REPO_DIR} && dvc repro glaucoma_data",
+    )
     validate = BashOperator(
         task_id="validate",
         bash_command=f"cd {REPO_DIR} && dvc repro validate",
@@ -63,4 +68,4 @@ with DAG(
         bash_command=f"cd {REPO_DIR} && dvc push -r containerremote",
     )
 
-    [ade_data, prepare_t5] >> validate >> data_report >> log_data_report >> dvc_push
+    [ade_data, prepare_t5, glaucoma_data] >> validate >> data_report >> log_data_report >> dvc_push
