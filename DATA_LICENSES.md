@@ -13,5 +13,6 @@ Sources used so far (Phase 1 inspection). Models are added when they are used.
 | Noisy Medical Document Images (Kaggle, devp1866) | OCR test set | CC BY-SA 4.0. Attribution required; adapted versions must use the same license | Checked on Kaggle page |
 | FLORES+ | Hindi translation testing | Gated terms: no re-hosting, no training on it | Terms accepted |
 | IN22-Conv (ai4bharat) | Hindi translation testing | CC BY 4.0. Attribution required | Checked on dataset page |
+| ADE Corpus v2 (ade-benchmark-corpus/ade_corpus_v2) | External drug-mention/dosage evaluation | Not stated on the dataset page | Local evaluation only; not redistributed |
 
 No real patient data is used anywhere in this project.
