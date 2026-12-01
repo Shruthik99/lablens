@@ -1,0 +1,66 @@
+"""Weekly DAG that runs the Lab Lens DVC data pipeline and pushes results.
+
+Mirrors the dependency graph in dvc.yaml: ade_data and prepare_t5 don't depend on each
+other, both feed validate (which depends on both stages' outputs), and validate feeds
+data_report (which depends on validate's report). A failure anywhere stops everything
+downstream via Airflow's default all_success trigger rule -- no special config needed.
+"""
+
+import json
+import logging
+from datetime import datetime, timedelta
+
+from airflow.providers.standard.operators.bash import BashOperator
+from airflow.providers.standard.operators.python import PythonOperator
+from airflow.sdk import DAG
+
+REPO_DIR = "/opt/airflow/lablens"
+
+default_args = {
+    "retries": 2,
+    "retry_delay": timedelta(minutes=2),
+}
+
+
+def _log_data_report(**_context):
+    with open(f"{REPO_DIR}/reports/data_report.json") as f:
+        report = json.load(f)
+    logging.getLogger(__name__).info("data_report metrics: %s", json.dumps(report, indent=2))
+
+
+with DAG(
+    dag_id="lablens_data_pipeline",
+    schedule="@weekly",
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    default_args=default_args,
+    tags=["dvc", "data"],
+) as dag:
+    ade_data = BashOperator(
+        task_id="ade_data",
+        bash_command=f"cd {REPO_DIR} && dvc repro ade_data",
+    )
+    prepare_t5 = BashOperator(
+        task_id="prepare_t5",
+        bash_command=f"cd {REPO_DIR} && dvc repro prepare_t5",
+    )
+    validate = BashOperator(
+        task_id="validate",
+        bash_command=f"cd {REPO_DIR} && dvc repro validate",
+    )
+    data_report = BashOperator(
+        task_id="data_report",
+        bash_command=f"cd {REPO_DIR} && dvc repro data_report",
+    )
+    log_data_report = PythonOperator(
+        task_id="log_data_report",
+        python_callable=_log_data_report,
+    )
+    dvc_push = BashOperator(
+        task_id="dvc_push",
+        # containerremote is defined in the container's global DVC config by
+        # entrypoint-wrapper.sh, not the repo's (bind-mounted, host-shared) config.
+        bash_command=f"cd {REPO_DIR} && dvc push -r containerremote",
+    )
+
+    [ade_data, prepare_t5] >> validate >> data_report >> log_data_report >> dvc_push

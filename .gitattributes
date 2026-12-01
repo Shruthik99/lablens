@@ -3,3 +3,6 @@
 *.tsv text eol=lf
 *.jsonl text eol=lf
 src/lablens/resources/*.txt text eol=lf
+
+# Shell scripts run inside Linux containers; CRLF would break them (e.g. "set -e\r").
+*.sh text eol=lf

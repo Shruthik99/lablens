@@ -1,6 +1,7 @@
 .venv
 .git
 data/
+models/
 notebooks/
 mlflow.db
 mlruns/
@@ -11,4 +12,9 @@ __pycache__/
 .ruff_cache/
 .cache/
 .claude/
-docs/ai-usage.md
+
+# Airflow runtime logs
+airflow/logs
+
+# Never bake env files into the image (matches any depth, e.g. airflow/.env)
+**/.env

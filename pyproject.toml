@@ -12,6 +12,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    # Imported directly by tests/test_airflow_compose.py; otherwise only present
+    # transitively via pre-commit.
+    "pyyaml>=6.0",
     "ruff==0.17.6",
     "black==26.10.1",
     "pre-commit>=3.7",
@@ -44,6 +47,13 @@ train = [
     "torch>=2.2",
     "sentencepiece>=0.2",
     "accelerate>=1.1.0",
+]
+
+pipeline = [
+    "datasets>=2.19",
+    "transformers>=4.40",
+    "sentencepiece>=0.2",
+    "dvc>=3.0",
 ]
 
 

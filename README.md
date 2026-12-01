@@ -38,3 +38,22 @@ make setup
 make lint
 make test
 ```
+
+## Airflow
+A weekly Airflow 3 DAG (`lablens_data_pipeline`) runs the DVC pipeline
+(`ade_data` → `prepare_t5` → `validate` → `data_report` → `dvc push`) in Docker.
+
+Copy `airflow/.env.example` to `airflow/.env`, fill in an admin username/password and
+the two generated secrets (commands included in the file), then:
+```
+make airflow-up
+```
+Log in at http://localhost:8080 with the credentials from `airflow/.env`, and trigger
+`lablens_data_pipeline` from the UI, or via CLI:
+```
+docker compose -f airflow/docker-compose.yml exec airflow-scheduler airflow dags trigger lablens_data_pipeline
+```
+Stop everything with:
+```
+make airflow-down
+```

@@ -1,0 +1,120 @@
+# Airflow 3 (LocalExecutor) for the Lab Lens DVC pipeline. Trimmed from Airflow's own
+# official docker-compose.yaml for the pinned version in Dockerfile: Celery/worker/
+# redis/flower are dropped since LocalExecutor runs tasks directly in the scheduler
+# process. Before first use, diff this against the official compose file for the
+# version actually pinned in Dockerfile and reconcile any topology changes (env var
+# names, whether dag-processor/triggerer are still separate services, etc).
+x-airflow-common: &airflow-common
+  build:
+    context: ..
+    dockerfile: airflow/Dockerfile
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    # Airflow 3 defaults to the simple auth manager, which doesn't support "airflow
+    # users create" (needed by airflow-init). Use the FAB auth manager instead, as
+    # Airflow's own official docker-compose does for 3.x.
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/lablens/airflow/dags
+    AIRFLOW__CORE__PARALLELISM: "4"
+    AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "4"
+    # Airflow 3 task runners reach the API server's execution API over HTTP. Under
+    # LocalExecutor tasks run inside the scheduler container, where nothing listens on
+    # 8080 -- without this they dial the default http://localhost:8080/execution/ and die
+    # at "Pre Execute" with Errno 111. Must be the in-network service name.
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    # Browser-facing URL for UI links. Deliberately NOT the internal hostname above:
+    # that one is resolvable only inside the compose network, this one from the host.
+    AIRFLOW__API__BASE_URL: http://localhost:8080
+    HF_HOME: /opt/airflow/hf_cache
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY}
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET}
+  env_file:
+    - .env
+  volumes:
+    - ..:/opt/airflow/lablens
+    - C:\Users\shrut\dvc-storage:/mnt/dvc-storage
+    - hf-cache:/opt/airflow/hf_cache
+    - ./dags:/opt/airflow/lablens/airflow/dags
+    - ./logs:/opt/airflow/logs
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate
+        airflow users create \
+          --username "${_AIRFLOW_WWW_USER_USERNAME}" \
+          --password "${_AIRFLOW_WWW_USER_PASSWORD}" \
+          --firstname Lab \
+          --lastname Lens \
+          --role Admin \
+          --email "${_AIRFLOW_WWW_USER_EMAIL}"
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    restart: on-failure
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    restart: on-failure
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-triggerer:
+    <<: *airflow-common
+    command: triggerer
+    restart: on-failure
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    restart: on-failure
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  postgres-db-volume:
+  hf-cache:
