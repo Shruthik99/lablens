@@ -1,0 +1,100 @@
+{
+  "source": {
+    "repo": "jche253/Glaucoma_Med_Dataset",
+    "revision": "15e67ea86ed0678425ec0948032f3fe9f77f30db",
+    "expected_annotations_blob_sha1": "b25b418be604145bdb6833fece0c9eb28f0eee08",
+    "actual_annotations_blob_sha1": "b25b418be604145bdb6833fece0c9eb28f0eee08",
+    "hash_verified": true
+  },
+  "ingestion": {
+    "total_non_blank_lines": 5520,
+    "parsed_without_repair": 4244,
+    "repaired_asterisk_id": 1267,
+    "valid_records": 5511,
+    "rejected_records": 9,
+    "rejected_by_reason": {
+      "unparseable JSON": 9
+    }
+  },
+  "label_entries": {
+    "kept_by_label": {
+      "ADHERENCE": 217,
+      "DOSAGE": 27,
+      "DRUG": 2004,
+      "DRUG STOP": 80,
+      "DRUG USE": 893,
+      "DURATION": 19,
+      "FREQUENCY": 1578,
+      "ROUTE": 1574,
+      "STRENGTH": 63
+    },
+    "dropped_by_reason": {
+      "out-of-bounds span": 2,
+      "corrupted label name": 67
+    }
+  },
+  "label_mapping": {
+    "ADHERENCE": {
+      "maps_to": null,
+      "count": 217,
+      "status": "unused"
+    },
+    "DOSAGE": {
+      "maps_to": "dosage",
+      "count": 27
+    },
+    "DRUG": {
+      "maps_to": "drug",
+      "count": 2004
+    },
+    "DRUG STOP": {
+      "maps_to": null,
+      "count": 80,
+      "status": "unused"
+    },
+    "DRUG USE": {
+      "maps_to": null,
+      "count": 893,
+      "status": "unused"
+    },
+    "DURATION": {
+      "maps_to": "duration",
+      "count": 19
+    },
+    "FREQUENCY": {
+      "maps_to": "frequency",
+      "count": 1578
+    },
+    "ROUTE": {
+      "maps_to": "route",
+      "count": 1574
+    },
+    "STRENGTH": {
+      "maps_to": "strength",
+      "count": 63
+    }
+  },
+  "sentences": {
+    "with_labels": 2333,
+    "without_labels": 3178
+  },
+  "duplicates": {
+    "exact_duplicate_groups": 310,
+    "conflicting_duplicate_groups": 23,
+    "records_collapsed": 1401,
+    "records_kept_as_conflict_variants": 137
+  },
+  "note_matching_coverage": {
+    "eligible_sentences": 4828,
+    "matched_sentences": 3620,
+    "coverage_fraction": 0.7497928748964374,
+    "min_chars_threshold": 15
+  },
+  "limitations": [
+    "No reliable per-sentence note identifier exists in this dataset; Combined_annotations.jsonl carries no note-linking field.",
+    "Best-effort substring matching against Deidentified_Notes/*.txt covers only a fraction of eligible sentences (see note_matching_coverage); this is a coverage estimate, not a note assignment, and is never used to link records to notes or to group/split them.",
+    "Sequential/ordered note reconstruction was evaluated and does not work reliably; it is not attempted here.",
+    "This dataset is a frozen, test-only external evaluation set: there is no dev/test split.",
+    "No sentence or note text appears anywhere in this report -- counts, label names, and hashes only."
+  ]
+}

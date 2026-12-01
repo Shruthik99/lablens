@@ -10,8 +10,43 @@
     "dev_size": 854,
     "test_size": 3417
   },
+  "glaucoma": {
+    "total_sentences": 5511,
+    "sentences_with_medications": 2333,
+    "sentences_without_medications": 3178,
+    "label_counts": {
+      "ADHERENCE": 217,
+      "DOSAGE": 27,
+      "DRUG": 2004,
+      "DRUG STOP": 80,
+      "DRUG USE": 893,
+      "DURATION": 19,
+      "FREQUENCY": 1578,
+      "ROUTE": 1574,
+      "STRENGTH": 63
+    },
+    "label_names_found": [
+      "ADHERENCE",
+      "DOSAGE",
+      "DRUG",
+      "DRUG STOP",
+      "DRUG USE",
+      "DURATION",
+      "FREQUENCY",
+      "ROUTE",
+      "STRENGTH"
+    ],
+    "avg_labels_per_sentence": 1.1712937760841953,
+    "deduplicated_total": 4110,
+    "duplicate_groups_collapsed": 310,
+    "conflicting_groups": 23
+  },
   "hf_revisions": {
     "ade_corpus_v2": "4ba01c71687dd7c996597042449448ea312126cf",
     "augmented_clinical_notes": "c1cb55e3fb2a08bef749c0de59500ef97ca582b6"
+  },
+  "glaucoma_source": {
+    "repo": "jche253/Glaucoma_Med_Dataset",
+    "revision": "15e67ea86ed0678425ec0948032f3fe9f77f30db"
   }
 }

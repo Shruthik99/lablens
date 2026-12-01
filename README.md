@@ -23,7 +23,7 @@ and compare configurations with `make eval-modes`.
 ## Scope
 - Research prototype, not medical advice, not for clinical use. No regulatory claims are made.
 - Explains what a document says; does not judge severity or give medical advice.
-- Evaluated and demoed only on public, fictional or synthetic documents. Real patient documents are out of scope.
+- Evaluated and demoed only on public, fictional or synthetic documents, or published, de-identified research datasets used locally for evaluation only. No identifiable or unauthorized patient data is ever used, committed, or sent to external services.
 - Local-first: document processing and the language model run locally. NLM lookups (RxNorm, RxClass, MeSH) use the network but receive only drug names and terms, never document text.
 
 ## Data
@@ -41,7 +41,7 @@ make test
 
 ## Airflow
 A weekly Airflow 3 DAG (`lablens_data_pipeline`) runs the DVC pipeline
-(`ade_data` → `prepare_t5` → `validate` → `data_report` → `dvc push`) in Docker.
+(`ade_data`, `prepare_t5`, `glaucoma_data` → `validate` → `data_report` → `dvc push`) in Docker.
 
 Copy `airflow/.env.example` to `airflow/.env`, fill in an admin username/password and
 the two generated secrets (commands included in the file), then:

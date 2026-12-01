@@ -7,3 +7,8 @@ ade:
 hf_revisions:
   augmented_clinical_notes: c1cb55e3fb2a08bef749c0de59500ef97ca582b6
   ade_corpus_v2: 4ba01c71687dd7c996597042449448ea312126cf
+glaucoma:
+  repo: jche253/Glaucoma_Med_Dataset
+  revision: 15e67ea86ed0678425ec0948032f3fe9f77f30db
+  expected_annotations_blob_sha1: b25b418be604145bdb6833fece0c9eb28f0eee08
+  note_match_min_chars: 15
