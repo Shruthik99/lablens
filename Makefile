@@ -1,4 +1,4 @@
-.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test
+.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test data-quality data-quality-baseline
 
 setup:
 	python -m pip install --upgrade pip
@@ -134,3 +134,16 @@ airflow-down:
 
 alert-test:
 	docker compose -f airflow/docker-compose.yml exec airflow-scheduler python -m lablens.alerts
+
+data-quality:
+	python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade \
+		--glaucoma-dir data/glaucoma --params-path params.yaml
+
+# Deliberately NOT part of `pipeline` (dvc repro) or the Airflow DAG -- the only
+# explicit, human-reviewed action that overwrites the committed baseline under
+# reports/data_quality/baseline/. Run it, inspect the resulting `git diff`, and commit
+# only if the new baseline is actually intended.
+data-quality-baseline:
+	python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade \
+		--glaucoma-dir data/glaucoma --stats-dir reports/data_quality/stats \
+		--baseline-dir reports/data_quality/baseline --accept-baseline

@@ -35,6 +35,7 @@ def test_dag_has_expected_task_ids():
         "prepare_t5",
         "glaucoma_data",
         "validate",
+        "data_quality",
         "data_report",
         "log_data_report",
         "dvc_push",
@@ -48,12 +49,15 @@ def test_dag_task_dependencies():
         "prepare_t5",
         "glaucoma_data",
     }
-    assert dag.get_task("data_report").upstream_task_ids == {"validate"}
+    assert dag.get_task("data_quality").upstream_task_ids == {"validate"}
+    assert dag.get_task("data_report").upstream_task_ids == {"data_quality"}
     assert dag.get_task("log_data_report").upstream_task_ids == {"data_report"}
     assert dag.get_task("dvc_push").upstream_task_ids == {"log_data_report"}
     assert dag.get_task("ade_data").downstream_task_ids == {"validate"}
     assert dag.get_task("prepare_t5").downstream_task_ids == {"validate"}
     assert dag.get_task("glaucoma_data").downstream_task_ids == {"validate"}
+    assert dag.get_task("validate").downstream_task_ids == {"data_quality"}
+    assert dag.get_task("data_quality").downstream_task_ids == {"data_report"}
 
 
 def test_every_task_has_the_slack_failure_alert_callback():

@@ -12,3 +12,58 @@ glaucoma:
   revision: 15e67ea86ed0678425ec0948032f3fe9f77f30db
   expected_annotations_blob_sha1: b25b418be604145bdb6833fece0c9eb28f0eee08
   note_match_min_chars: 15
+
+data_quality:
+  # Great Expectations result_format for every suite in lablens.data_quality. Never
+  # SUMMARY/COMPLETE: those GX levels embed sample *values* of failing rows
+  # (partial_unexpected_list/unexpected_list) into reports/ JSON, which would violate
+  # "never log record text." BASIC gives counts/percentages only.
+  result_format: BASIC
+
+  # Thresholds below were derived by running `make data-quality-baseline` once against
+  # the real pinned data (2026-12-02) and reading reports/data_quality/stats/*_stats.json
+  # (counts/quantiles only, never text) -- not hand-tuned to "just pass". Length bounds
+  # use observed_min * 0.85 (floored) / observed_max * 1.15 (ceiled); count-style max
+  # bounds use observed_max + 2 (relative margins are unstable for small integers).
+  t5:
+    input_length_min: 1518 # observed min=1787, margin -15% (1787*0.85=1518.95, floored)
+    input_length_max: 2704 # observed max=2351, margin +15% (2351*1.15=2703.65, ceiled)
+    target_length_min: 7 # observed min=9, margin -15% (9*0.85=7.65, floored)
+    target_length_max: 633 # observed max=550, margin +15% (550*1.15=632.5, ceiled)
+    n_medications_min: 0 # "none" targets parse to 0 medications; legitimately valid
+    # even though every example in the current 500-note sample happens to have >=1
+    n_medications_max: 11 # observed max=9, margin +2 (small-integer buffer)
+
+  ade:
+    text_length_min: 14 # observed min=17, margin -15% (17*0.85=14.45, floored)
+    text_length_max: 654 # observed max=568, margin +15% (568*1.15=653.2, ceiled)
+    n_drugs_max: 8 # observed max=6, margin +2
+    n_dosages_max: 8 # observed max=6, margin +2
+
+  glaucoma:
+    text_length_min: 3 # observed min=4, margin -15% (4*0.85=3.4, floored)
+    text_length_max: 1408 # observed max=1224, margin +15% (1224*1.15=1407.6, ceiled)
+    n_labels_max: 22 # observed max=20, margin +2
+    max_span_length: 44 # observed max=38, margin +15% (38*1.15=43.7, ceiled)
+
+  # Drift tolerances compare each run's reports/data_quality/stats/*.json against the
+  # committed reports/data_quality/baseline/*.json. These are NOT derived from
+  # run-to-run noise: every input here is pinned (n, seed, hf_revisions.*,
+  # glaucoma.revision/expected_annotations_blob_sha1), so re-running with unchanged
+  # params is fully deterministic -- there is no noise to measure, and varying seed
+  # would measure a different sample's statistics, not drift. Each tolerance below is
+  # instead a documented POLICY value with its own one-line rationale, verified by
+  # running the stage twice and confirming the stats files are byte-identical.
+  drift:
+    # Allows ~10% sample-size change if n is deliberately bumped in a future PR; a
+    # same-n drift of this size signals a real pipeline/data change, not noise.
+    count_rel_tol: 0.10
+    # Deterministic pipeline: a quantile shift beyond a few characters on an otherwise
+    # unchanged run means the data or revision genuinely changed. Kept small -- this is
+    # headroom for cross-environment floating-point rounding in quantile interpolation,
+    # not a noise margin (there is none to tolerate).
+    length_quantile_abs_tol: 5
+    # Same rationale as above, in absolute-fraction terms (0.02 = 2 percentage points):
+    # an unchanged dataset should reproduce its label/medication share exactly; this
+    # only allows for floating-point rounding, not sampling noise.
+    share_abs_tol: 0.02

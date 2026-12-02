@@ -1,0 +1,64 @@
+{
+  "count": 5511,
+  "null_rate": {
+    "text_length": 0.0,
+    "n_labels": 0.0
+  },
+  "length": {
+    "text_length": {
+      "min": 4.0,
+      "p50": 32.0,
+      "p90": 99.0,
+      "p99": 292.7999999999993,
+      "max": 1224.0,
+      "mean": 50.17818907639267
+    }
+  },
+  "n_labels": {
+    "min": 0.0,
+    "p50": 0.0,
+    "p90": 3.0,
+    "p99": 6.899999999999636,
+    "max": 20.0,
+    "mean": 1.1712937760841953
+  },
+  "total_label_entries": 6455,
+  "label_distribution": {
+    "ADHERENCE": {
+      "count": 217,
+      "share": 0.03361735089078234
+    },
+    "DOSAGE": {
+      "count": 27,
+      "share": 0.00418280402788536
+    },
+    "DRUG": {
+      "count": 2004,
+      "share": 0.3104570100697134
+    },
+    "DRUG STOP": {
+      "count": 80,
+      "share": 0.012393493415956624
+    },
+    "DRUG USE": {
+      "count": 893,
+      "share": 0.1383423702556158
+    },
+    "DURATION": {
+      "count": 19,
+      "share": 0.002943454686289698
+    },
+    "FREQUENCY": {
+      "count": 1578,
+      "share": 0.2444616576297444
+    },
+    "ROUTE": {
+      "count": 1574,
+      "share": 0.24384198295894655
+    },
+    "STRENGTH": {
+      "count": 63,
+      "share": 0.00975987606506584
+    }
+  }
+}

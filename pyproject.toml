@@ -19,6 +19,7 @@ dev = [
     "black==26.10.1",
     "pre-commit>=3.7",
     "dvc>=3.0",
+    "great_expectations>=1.25,<2.0",
 ]
 
 notebooks = [
@@ -54,6 +55,8 @@ pipeline = [
     "transformers>=4.40",
     "sentencepiece>=0.2",
     "dvc>=3.0",
+    "great_expectations>=1.25,<2.0",
+    "pyyaml>=6.0",
 ]
 
 
@@ -73,6 +76,10 @@ target-version = "py311"
 
 [tool.ruff.lint.per-file-ignores]
 "notebooks/*" = ["BLE001", "E402"]
+# GX_ANALYTICS_ENABLED must be set before `import great_expectations` (its telemetry
+# client can initialize at import time), so the great_expectations import can't be at
+# the top of the file.
+"src/lablens/data_quality.py" = ["E402"]
 
 [tool.black]
 line-length = 100

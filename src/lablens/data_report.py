@@ -1,6 +1,7 @@
 """Summarize generated T5 and ADE data for human review (PR diffs, data-drift sanity
-checks). Depends on reports/validation_report.json purely to force the DVC `validate`
-stage to run first; this stage does not re-check content itself.
+checks). Depends on reports/validation_report.json and
+reports/data_quality/data_quality_report.json purely to force the DVC `validate` and
+`data_quality` stages to run first; this stage does not re-check content itself.
 
 Runnable as: python -m lablens.data_report [--t5-dir data/t5] [--ade-dir data/ade]
     [--ade-revision <sha>] [--notes-revision <sha>] [--out reports/data_report.json]
