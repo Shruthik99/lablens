@@ -2,9 +2,10 @@
 
 Mirrors the dependency graph in dvc.yaml: ade_data, prepare_t5, and glaucoma_data don't
 depend on each other or on one another's outputs, all three feed validate (which depends
-on all three stages' outputs), and validate feeds data_report (which depends on
-validate's report). A failure anywhere stops everything downstream via Airflow's default
-all_success trigger rule -- no special config needed.
+on all three stages' outputs), validate feeds data_quality (GX-based statistical checks
+and drift detection, see lablens/data_quality.py), and data_quality feeds data_report
+(which depends on both reports). A failure anywhere stops everything downstream via
+Airflow's default all_success trigger rule -- no special config needed.
 """
 
 import json
@@ -59,6 +60,10 @@ with DAG(
         task_id="validate",
         bash_command=f"cd {REPO_DIR} && dvc repro validate",
     )
+    data_quality = BashOperator(
+        task_id="data_quality",
+        bash_command=f"cd {REPO_DIR} && dvc repro data_quality",
+    )
     data_report = BashOperator(
         task_id="data_report",
         bash_command=f"cd {REPO_DIR} && dvc repro data_report",
@@ -74,4 +79,11 @@ with DAG(
         bash_command=f"cd {REPO_DIR} && dvc push -r containerremote",
     )
 
-    [ade_data, prepare_t5, glaucoma_data] >> validate >> data_report >> log_data_report >> dvc_push
+    (
+        [ade_data, prepare_t5, glaucoma_data]
+        >> validate
+        >> data_quality
+        >> data_report
+        >> log_data_report
+        >> dvc_push
+    )

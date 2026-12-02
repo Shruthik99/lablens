@@ -1,0 +1,10 @@
+{
+  "ok": true,
+  "violations": [],
+  "expectation_suite_success": {
+    "t5": true,
+    "ade": true,
+    "glaucoma_sentence": true,
+    "glaucoma_label": true
+  }
+}

@@ -157,14 +157,18 @@ stages:
       hash: md5
       md5: 72394370dd9a16fc8155db1954e80817
       size: 109211
+    - path: reports/data_quality/data_quality_report.json
+      hash: md5
+      md5: 4ce5dd515e9a1fcaa7ace4713e923bc1
+      size: 165
     - path: reports/validation_report.json
       hash: md5
       md5: 358bc8b473316eae89e171a74f354231
       size: 36
     - path: src/lablens/data_report.py
       hash: md5
-      md5: 76c4bc2b3969635a870bd65dfcc7b933
-      size: 5674
+      md5: db2df3d1896cba90931505666965ad32
+      size: 5745
     - path: src/lablens/t5_format.py
       hash: md5
       md5: d8f865fcf6436863205cf43bf3faf800
@@ -190,8 +194,8 @@ stages:
     deps:
     - path: src/lablens/glaucoma_data.py
       hash: md5
-      md5: 38b4d0abca2baccbc7e6f19117a288da
-      size: 24931
+      md5: 03c0d640dd4489e6f87b35ff9bf56cb2
+      size: 25546
     params:
       params.yaml:
         glaucoma.expected_annotations_blob_sha1: 
@@ -212,3 +216,98 @@ stages:
       hash: md5
       md5: ff16ca2b299cc67cd577cbd8f4f32d80
       size: 2788
+  data_quality:
+    cmd: python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade 
+      --glaucoma-dir data/glaucoma --params-path params.yaml --out 
+      reports/data_quality/data_quality_report.json --stats-dir 
+      reports/data_quality/stats --baseline-dir reports/data_quality/baseline
+    deps:
+    - path: data/ade/sentences.jsonl
+      hash: md5
+      md5: 43b9b644cd8a500af7e2513ca3a80ee8
+      size: 871950
+    - path: data/glaucoma/sentences_original.jsonl
+      hash: md5
+      md5: a06565c700f1024441f55d826d8340f0
+      size: 789923
+    - path: data/t5/train.jsonl
+      hash: md5
+      md5: 7ae548544ceef0470b5eaee605d31d43
+      size: 982759
+    - path: data/t5/val.jsonl
+      hash: md5
+      md5: 72394370dd9a16fc8155db1954e80817
+      size: 109211
+    - path: reports/data_quality/baseline/ade_baseline.json
+      hash: md5
+      md5: 0e9a945123b10330185f6ac02829e036
+      size: 548
+    - path: reports/data_quality/baseline/glaucoma_baseline.json
+      hash: md5
+      md5: 3318ee277dd3324994a81d6aee449e9b
+      size: 1192
+    - path: reports/data_quality/baseline/t5_baseline.json
+      hash: md5
+      md5: df2cd3b27dd7a74bfc747b530f7e3264
+      size: 647
+    - path: reports/validation_report.json
+      hash: md5
+      md5: 358bc8b473316eae89e171a74f354231
+      size: 36
+    - path: src/lablens/data_quality.py
+      hash: md5
+      md5: 8e54514ea8f1fe6ff7483f92efd82816
+      size: 24944
+    - path: src/lablens/glaucoma_data.py
+      hash: md5
+      md5: 03c0d640dd4489e6f87b35ff9bf56cb2
+      size: 25546
+    - path: src/lablens/t5_format.py
+      hash: md5
+      md5: d8f865fcf6436863205cf43bf3faf800
+      size: 2605
+    - path: src/lablens/validate_data.py
+      hash: md5
+      md5: 844a60049af97a0211ce8d1c57821e78
+      size: 8534
+    params:
+      params.yaml:
+        data_quality.ade:
+          text_length_min: 14
+          text_length_max: 654
+          n_drugs_max: 8
+          n_dosages_max: 8
+        data_quality.drift:
+          count_rel_tol: 0.1
+          length_quantile_abs_tol: 5
+          share_abs_tol: 0.02
+        data_quality.glaucoma:
+          text_length_min: 3
+          text_length_max: 1408
+          n_labels_max: 22
+          max_span_length: 44
+        data_quality.result_format: BASIC
+        data_quality.t5:
+          input_length_min: 1518
+          input_length_max: 2704
+          target_length_min: 7
+          target_length_max: 633
+          n_medications_min: 0
+          n_medications_max: 11
+    outs:
+    - path: reports/data_quality/data_quality_report.json
+      hash: md5
+      md5: 4ce5dd515e9a1fcaa7ace4713e923bc1
+      size: 165
+    - path: reports/data_quality/stats/ade_stats.json
+      hash: md5
+      md5: 0e9a945123b10330185f6ac02829e036
+      size: 548
+    - path: reports/data_quality/stats/glaucoma_stats.json
+      hash: md5
+      md5: 3318ee277dd3324994a81d6aee449e9b
+      size: 1192
+    - path: reports/data_quality/stats/t5_stats.json
+      hash: md5
+      md5: df2cd3b27dd7a74bfc747b530f7e3264
+      size: 647
