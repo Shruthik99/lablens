@@ -55,6 +55,16 @@ from lablens.t5_format import parse_medications
 
 logger = logging.getLogger(__name__)
 
+# GX logs its own context/datasource bookkeeping at INFO (e.g. "Created temporary
+# directory ... for ephemeral docs site" on every gx.get_context() call) -- noise, not
+# a real problem, so keep it at WARNING regardless of the root logger's level.
+# great_expectations.data_context.types.base sets its OWN explicit level at import
+# time, which short-circuits inheritance from the "great_expectations" logger above
+# (confirmed empirically: it's the only great_expectations.* logger with a non-NOTSET
+# level after a full run) -- silence it directly too.
+logging.getLogger("great_expectations").setLevel(logging.WARNING)
+logging.getLogger("great_expectations.data_context.types.base").setLevel(logging.WARNING)
+
 RESULT_FORMAT = {"result_format": "BASIC", "partial_unexpected_count": 0}
 
 
@@ -158,19 +168,23 @@ def build_glaucoma_label_frame(original_path: Path) -> pd.DataFrame:
 # directly), so they stay unit-testable with tiny synthetic thresholds. -------------
 
 
-def _ensure_context() -> None:
+def _resolve_context(context: Any = None) -> Any:
     """GX 1.x's ExpectationSuite.add_expectation() resolves an active Data Context
     through a process-global project manager -- it raises DataContextRequiredError if
     none has been created yet, even though the suite isn't registered with any
-    particular context until _run_suite's context.suites.add(). Calling
-    gx.get_context() here just establishes that global state; which ephemeral context
-    ends up "current" doesn't matter since _run_suite creates and registers against
-    its own context afterward."""
-    gx.get_context()
+    particular context until it's explicitly added to one (context.suites.add() in
+    _run_suite). Pass an existing `context` to reuse it -- main() creates exactly one
+    and threads it through every build_*_suite/_run_suite call for a full run, instead
+    of spinning up a new ephemeral context (and its temp "ephemeral docs site"
+    directory) per suite. Omit it (as the tests do, each calling a builder in
+    isolation) to create a fresh one; which ephemeral context ends up "current"
+    globally doesn't matter, since suite registration always goes through the explicit
+    context object, not that global pointer."""
+    return context if context is not None else gx.get_context()
 
 
-def build_t5_suite(thresholds: dict[str, float]) -> gx.ExpectationSuite:
-    _ensure_context()
+def build_t5_suite(thresholds: dict[str, float], context: Any = None) -> gx.ExpectationSuite:
+    _resolve_context(context)
     suite = gx.ExpectationSuite(name="t5_suite")
     for column in ("input_length", "target_length", "n_medications"):
         suite.add_expectation(gxe.ExpectColumnValuesToNotBeNull(column=column))
@@ -198,8 +212,8 @@ def build_t5_suite(thresholds: dict[str, float]) -> gx.ExpectationSuite:
     return suite
 
 
-def build_ade_suite(thresholds: dict[str, float]) -> gx.ExpectationSuite:
-    _ensure_context()
+def build_ade_suite(thresholds: dict[str, float], context: Any = None) -> gx.ExpectationSuite:
+    _resolve_context(context)
     suite = gx.ExpectationSuite(name="ade_suite")
     for column in ("text_length", "n_drugs", "n_dosages"):
         suite.add_expectation(gxe.ExpectColumnValuesToNotBeNull(column=column))
@@ -227,8 +241,8 @@ def build_ade_suite(thresholds: dict[str, float]) -> gx.ExpectationSuite:
     return suite
 
 
-def build_glaucoma_suite(thresholds: dict[str, float]) -> gx.ExpectationSuite:
-    _ensure_context()
+def build_glaucoma_suite(thresholds: dict[str, float], context: Any = None) -> gx.ExpectationSuite:
+    _resolve_context(context)
     suite = gx.ExpectationSuite(name="glaucoma_suite")
     for column in ("text_length", "n_labels"):
         suite.add_expectation(gxe.ExpectColumnValuesToNotBeNull(column=column))
@@ -249,8 +263,10 @@ def build_glaucoma_suite(thresholds: dict[str, float]) -> gx.ExpectationSuite:
     return suite
 
 
-def build_glaucoma_label_suite(thresholds: dict[str, float]) -> gx.ExpectationSuite:
-    _ensure_context()
+def build_glaucoma_label_suite(
+    thresholds: dict[str, float], context: Any = None
+) -> gx.ExpectationSuite:
+    _resolve_context(context)
     suite = gx.ExpectationSuite(name="glaucoma_label_suite")
     suite.add_expectation(gxe.ExpectColumnValuesToNotBeNull(column="label_name"))
     suite.add_expectation(
@@ -269,15 +285,20 @@ def build_glaucoma_label_suite(thresholds: dict[str, float]) -> gx.ExpectationSu
     return suite
 
 
-def _run_suite(df: pd.DataFrame, suite: gx.ExpectationSuite, *, asset_name: str):
+def _run_suite(
+    df: pd.DataFrame, suite: gx.ExpectationSuite, *, asset_name: str, context: Any = None
+):
     """Each call needs a distinct asset_name -- GX requires unique names for data
-    sources/assets/suites/validation definitions even within one ephemeral context. A
-    fresh ephemeral gx.get_context() per call is fine: this is a once-per-run batch CLI
-    over at most a few thousand rows, not a long-lived service.
+    sources/assets/suites/validation definitions even within one context. Pass an
+    existing `context` (as main() does, for all four suites in one run) to reuse it
+    instead of spinning up a new ephemeral context per call; omit it to create a fresh
+    one, as the tests do. A fresh ephemeral gx.get_context() is cheap either way: this
+    is a once-per-run batch CLI over at most a few thousand rows, not a long-lived
+    service.
 
     result_format is passed here, to .run() -- NOT to each Expectation's constructor,
     which GX Core 1.25.0 ignores (see module docstring)."""
-    context = gx.get_context()
+    context = _resolve_context(context)
     data_source = context.data_sources.add_pandas(name=f"{asset_name}_datasource")
     data_asset = data_source.add_dataframe_asset(name=f"{asset_name}_asset")
     batch_definition = data_asset.add_batch_definition_whole_dataframe(f"{asset_name}_batch_def")
@@ -553,18 +574,33 @@ def main(argv: list[str] | None = None) -> None:
     config = load_data_quality_params(args.params_path)
     violations: list[str] = []
 
+    # One context, reused for all four suites (their names -- t5_suite, ade_suite,
+    # glaucoma_suite, glaucoma_label_suite -- are already distinct, so this is safe;
+    # see _resolve_context's docstring).
+    context = gx.get_context()
     suite_results: dict[str, Any] = {
-        "t5": _run_suite(t5_df, build_t5_suite(config["t5"]), asset_name="t5"),
-        "ade": _run_suite(ade_df, build_ade_suite(config["ade"]), asset_name="ade"),
+        "t5": _run_suite(
+            t5_df, build_t5_suite(config["t5"], context=context), asset_name="t5", context=context
+        ),
+        "ade": _run_suite(
+            ade_df,
+            build_ade_suite(config["ade"], context=context),
+            asset_name="ade",
+            context=context,
+        ),
         "glaucoma_sentence": _run_suite(
-            glaucoma_df, build_glaucoma_suite(config["glaucoma"]), asset_name="glaucoma_sentence"
+            glaucoma_df,
+            build_glaucoma_suite(config["glaucoma"], context=context),
+            asset_name="glaucoma_sentence",
+            context=context,
         ),
     }
     if len(glaucoma_label_df):
         suite_results["glaucoma_label"] = _run_suite(
             glaucoma_label_df,
-            build_glaucoma_label_suite(config["glaucoma"]),
+            build_glaucoma_label_suite(config["glaucoma"], context=context),
             asset_name="glaucoma_label",
+            context=context,
         )
     else:
         suite_results["glaucoma_label"] = None
