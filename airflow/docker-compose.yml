@@ -34,7 +34,7 @@ x-airflow-common: &airflow-common
     - .env
   volumes:
     - ..:/opt/airflow/lablens
-    - C:\Users\shrut\dvc-storage:/mnt/dvc-storage
+    - ${DVC_STORAGE_PATH:-../../dvc-storage}:/mnt/dvc-storage
     - hf-cache:/opt/airflow/hf_cache
     - ./dags:/opt/airflow/lablens/airflow/dags
     - ./logs:/opt/airflow/logs

@@ -30,6 +30,19 @@ and compare configurations with `make eval-modes`.
 See [DATA_LICENSES.md](DATA_LICENSES.md) for sources and licenses, and
 [docs/data-inspection.md](docs/data-inspection.md) for what the data looks like.
 
+## Data storage
+DVC pushes/pulls data to a local-filesystem remote, defaulting to a `dvc-storage` folder
+**next to** this repo checkout (one level up from the repo root, e.g. `../lablens` and
+`../dvc-storage` as siblings) -- see `.dvc/config`'s `url = ../../dvc-storage` (relative to
+`.dvc/`, not the repo root). `make data-push` (`dvc push`) uses this remote.
+
+To use your own location instead:
+- Native (`make data-push`, `make pipeline`): `dvc remote modify --local localremote url
+  <your-path>` -- writes only to the gitignored `.dvc/config.local`.
+- Airflow (Docker): set `DVC_STORAGE_PATH=<your-path>` in `airflow/.env` (copied from
+  `airflow/.env.example`); defaults to the same sibling `dvc-storage` folder as above if
+  unset.
+
 ## Setup
 ```
 python -m venv .venv
