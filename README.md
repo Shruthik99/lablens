@@ -70,3 +70,22 @@ Stop everything with:
 ```
 make airflow-down
 ```
+
+### Failure alerts
+Every task in `lablens_data_pipeline` has a Slack `on_failure_callback` (`lablens.alerts`,
+wired via `default_args`), so a failure anywhere posts a message with the DAG/task/run id,
+try number, a task-log link, and a short (truncated) exception summary -- no document or
+dataset content. This includes `validate`: since Airflow's default trigger rule fails a
+task's own run the same way for any raised exception, a data-quality anomaly
+`validate_data.py` catches fails `validate`'s task and triggers the same alert as a plain
+infra error -- no separate anomaly-detection path needed.
+
+Set `SLACK_WEBHOOK_URL` in `airflow/.env` to enable it (left unset, a warning is logged and
+the task is unaffected); `AIRFLOW_LOG_BASE_URL` optionally overrides the task-log link's base
+URL (default `http://localhost:8080`). With Airflow already running (`make airflow-up`), send
+one test message through the exact same code path with:
+```
+make alert-test
+```
+(runs inside the `airflow-scheduler` container, where the webhook URL is already loaded from
+`airflow/.env` -- so it's never typed into a host shell).

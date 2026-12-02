@@ -15,11 +15,17 @@ from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import DAG
 
+from lablens.alerts import on_task_failure_alert
+
 REPO_DIR = "/opt/airflow/lablens"
 
 default_args = {
     "retries": 2,
     "retry_delay": timedelta(minutes=2),
+    # Fires for every task (propagated via default_args, like retries/retry_delay above) --
+    # including validate, so a data-quality anomaly validate_data.py catches (which fails
+    # validate's task) alerts the same way a plain infra failure does. See lablens/alerts.py.
+    "on_failure_callback": on_task_failure_alert,
 }
 
 

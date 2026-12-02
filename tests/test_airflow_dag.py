@@ -54,3 +54,13 @@ def test_dag_task_dependencies():
     assert dag.get_task("ade_data").downstream_task_ids == {"validate"}
     assert dag.get_task("prepare_t5").downstream_task_ids == {"validate"}
     assert dag.get_task("glaucoma_data").downstream_task_ids == {"validate"}
+
+
+def test_every_task_has_the_slack_failure_alert_callback():
+    from lablens.alerts import on_task_failure_alert
+
+    dag = _load_dag_module().dag
+    for task_id in dag.task_ids:
+        callback = dag.get_task(task_id).on_failure_callback
+        callbacks = callback if isinstance(callback, list) else [callback]
+        assert on_task_failure_alert in callbacks, f"{task_id} is missing on_failure_callback"

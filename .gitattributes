@@ -6,3 +6,6 @@ src/lablens/resources/*.txt text eol=lf
 
 # Shell scripts run inside Linux containers; CRLF would break them (e.g. "set -e\r").
 *.sh text eol=lf
+
+reports/*.json text eol=lf
+dvc.lock text eol=lf
