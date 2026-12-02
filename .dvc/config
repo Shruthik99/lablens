@@ -1,4 +1,4 @@
 [core]
     remote = localremote
 ['remote "localremote"']
-    url = C:\Users\shrut\dvc-storage
+    url = ../../dvc-storage
