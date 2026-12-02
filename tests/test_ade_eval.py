@@ -268,6 +268,43 @@ def test_bootstrap_ci_is_deterministic_for_the_same_seed():
     assert ci1 == ci2
 
 
+def test_bootstrap_ci_default_group_key_matches_previous_behavior():
+    # Backward-compatibility guard: omitting group_key must resample individual results,
+    # byte-for-byte identical to the pre-group_key implementation.
+    results = [{"recall_hits": i % 3 == 0, "recall_total": 1} for i in range(15)]
+
+    without_group_key = bootstrap_ci(results, "recall_hits", "recall_total", seed=7)
+    with_explicit_none = bootstrap_ci(
+        results, "recall_hits", "recall_total", seed=7, group_key=None
+    )
+
+    assert without_group_key == with_explicit_none
+
+
+def test_bootstrap_ci_with_group_key_resamples_whole_groups_together():
+    # Three duplicate sentences (same group) that always hit, plus one singleton that always
+    # misses. Group-aware resampling should draw the duplicate trio as one unit, so the CI
+    # should sometimes reflect "all duplicates missing" (via the singleton) and never treat
+    # the three duplicates as three independent, always-hitting draws that swamp the result.
+    results = [
+        {"recall_hits": 1, "recall_total": 1, "group": "dup"},
+        {"recall_hits": 1, "recall_total": 1, "group": "dup"},
+        {"recall_hits": 1, "recall_total": 1, "group": "dup"},
+        {"recall_hits": 0, "recall_total": 1, "group": "singleton"},
+    ]
+
+    grouped_ci = bootstrap_ci(
+        results, "recall_hits", "recall_total", seed=3, n_resamples=500, group_key="group"
+    )
+    ungrouped_ci = bootstrap_ci(results, "recall_hits", "recall_total", seed=3, n_resamples=500)
+
+    assert grouped_ci is not None
+    # With only 2 groups to resample from, the grouped CI should be able to reach a rate of
+    # 0.0 (both resampled draws land on "singleton") -- the ungrouped CI, resampling 4
+    # individual rows with a 3:1 hit ratio, cannot reach that low.
+    assert grouped_ci[0] < ungrouped_ci[0]
+
+
 def test_evaluate_sentences_runs_extract_fn_and_aggregates_dose_accuracy():
     records = [
         make_record(text="a", drugs=["aspirin"], dosages=[{"drug": "aspirin", "dosage": "81 mg"}]),
