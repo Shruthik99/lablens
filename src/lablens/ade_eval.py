@@ -165,17 +165,34 @@ def bootstrap_ci(
     total_key: str,
     seed: int = BOOTSTRAP_SEED,
     n_resamples: int = BOOTSTRAP_RESAMPLES,
+    group_key: str | None = None,
 ) -> tuple[float, float] | None:
     """95% percentile bootstrap CI for a micro rate: resample sentences (the independent
     unit) with replacement, recompute the rate each time. None if there's nothing to
-    resample, or every resample happens to have zero opportunities."""
+    resample, or every resample happens to have zero opportunities.
+
+    group_key, if given, resamples whole groups (every result sharing the same
+    result[group_key]) together instead of individual results -- e.g. duplicate sentences in
+    the glaucoma eval, so an exact-duplicate sentence appearing N times doesn't inflate the
+    effective sample size to N independent draws. Default (None) resamples individual
+    results, exactly as before -- every existing call site is unaffected.
+    """
     if not results:
         return None
     rng = random.Random(seed)
-    n = len(results)
+
+    if group_key is None:
+        groups = [[r] for r in results]
+    else:
+        grouped: dict[Any, list[dict[str, int]]] = {}
+        for r in results:
+            grouped.setdefault(r[group_key], []).append(r)
+        groups = list(grouped.values())
+    n = len(groups)
+
     rates = []
     for _ in range(n_resamples):
-        sample = [results[rng.randrange(n)] for _ in range(n)]
+        sample = [r for _ in range(n) for r in groups[rng.randrange(n)]]
         hits = sum(r[hits_key] for r in sample)
         total = sum(r[total_key] for r in sample)
         if total:

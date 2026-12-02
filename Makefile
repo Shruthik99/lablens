@@ -1,4 +1,4 @@
-.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check mlflow-ui api up down logs pipeline data-push airflow-up airflow-down
+.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down
 
 setup:
 	python -m pip install --upgrade pip
@@ -68,6 +68,42 @@ ade-compare-runs:
 
 ade-shingle-check:
 	python -m lablens.ade_shingle_check
+
+glaucoma-eval:
+	python -m lablens.glaucoma_eval --view deduplicated --track
+
+glaucoma-eval-original:
+	python -m lablens.glaucoma_eval --view original --track
+
+glaucoma-eval-t5:
+	python -m lablens.glaucoma_eval --extractor t5 --view deduplicated --track
+
+glaucoma-eval-t5-original:
+	python -m lablens.glaucoma_eval --extractor t5 --view original --track
+
+glaucoma-eval-300-rules:
+	python -m lablens.glaucoma_eval --extractor rules --view deduplicated --sample 300 --track
+
+glaucoma-eval-300-t5:
+	python -m lablens.glaucoma_eval --extractor t5 --view deduplicated --sample 300 --track
+
+glaucoma-eval-300-llm:
+	python -m lablens.glaucoma_eval --extractor llm --view deduplicated --sample 300 --track
+
+glaucoma-compare-runs:
+	python -m lablens.ade_compare_runs $(RUNS)
+
+glaucoma-shingle-check:
+	python -m lablens.glaucoma_shingle_check
+
+glaucoma-audit:
+	python -m lablens.glaucoma_audit write
+
+glaucoma-audit-summarize:
+	python -m lablens.glaucoma_audit summarize
+
+glaucoma-audit-track:
+	python -m lablens.glaucoma_audit summarize --track
 
 mlflow-ui:
 	python -m mlflow ui --backend-store-uri sqlite:///mlflow.db
