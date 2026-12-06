@@ -82,6 +82,99 @@ _SUBYEAR_UNITS = ("month", "week", "day", "hour")
 _NEWBORN_TERMS = ("newborn", "neonate", "neonatal", "infant", "baby")
 _NUMBER_RE = re.compile(r"\d+")
 
+# --- age: number words ---
+# Ages are sometimes spelled out ("three-year-old", "twenty-five years old") rather than
+# written as digits -- the demographics hand audit found exactly this case (see docs/bias.md).
+# _parse_number_word below covers zero through one hundred twenty, including hyphenated
+# compounds (hyphens are normalized to spaces by parse_age before this runs) and "a"/"an"
+# meaning one directly before a unit ("a month old").
+
+_ONES_WORDS = {
+    "zero": 0,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+}
+_TENS_WORDS = {
+    "twenty": 20,
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
+}
+_NUMBER_WORD_VALUES = {**_ONES_WORDS, **_TENS_WORDS}
+# Longest-first so alternation can't stop at a short word that's a prefix of a longer one
+# (e.g. "seven" inside "seventeen") before backtracking would otherwise sort it out.
+_NUMBER_WORD_ALTS = "|".join(sorted(_NUMBER_WORD_VALUES, key=len, reverse=True))
+
+# A run of number words, e.g. "twenty five" or "one hundred and five". "and" is only
+# consumed directly after "hundred", so two unrelated number words elsewhere in a sentence
+# don't get merged into one bogus compound.
+_NUMBER_WORD_RUN = (
+    rf"(?:hundred(?:\s+and)?|(?:{_NUMBER_WORD_ALTS}))"
+    rf"(?:\s+(?:hundred(?:\s+and)?|(?:{_NUMBER_WORD_ALTS})))*"
+)
+_UNIT_WORDS = r"(?:year|years|month|months|week|weeks|day|days|hour|hours)"
+# A number-word phrase immediately before a unit word, e.g. "three year", "twenty five years".
+_NUMBER_WORD_BEFORE_UNIT_RE = re.compile(rf"\b({_NUMBER_WORD_RUN})\s+{_UNIT_WORDS}\b")
+# The entire value is nothing but a number-word phrase, e.g. "three", "twenty five" -- the
+# literal case the demographics hand audit found ("three" alone, no unit, no other text).
+_NUMBER_WORD_WHOLE_RE = re.compile(rf"^({_NUMBER_WORD_RUN})$")
+# "a"/"an" directly before a unit word means one of that unit ("a month old", "an hour old"),
+# scoped narrowly to this construct -- "a"/"an" is not read as one anywhere else.
+_A_AN_UNIT_RE = re.compile(rf"\b(?:a|an)\s+{_UNIT_WORDS}\b")
+
+
+def _words_to_number(phrase: str) -> int:
+    """Combine a matched run of number words (see _NUMBER_WORD_RUN) into an integer."""
+    words = [w for w in phrase.split() if w != "and"]
+    if "hundred" in words:
+        i = words.index("hundred")
+        base = (_ONES_WORDS.get(words[i - 1], 1) if i > 0 else 1) * 100
+        return base + sum(_NUMBER_WORD_VALUES.get(w, 0) for w in words[i + 1 :])
+    return sum(_NUMBER_WORD_VALUES.get(w, 0) for w in words)
+
+
+def _parse_number_word(token: str) -> int | None:
+    """Parse a cardinal number spelled out in words (zero to one hundred twenty) out of an
+    already-normalized token (lowercased, hyphens replaced with spaces), or None if it
+    doesn't contain one.
+
+    Deliberately narrow about *where* a number word counts as an age, so a stray number word
+    in unrelated text isn't picked up: either the whole value is nothing but the number
+    phrase ("three", "twenty five"), or the number phrase sits immediately before a unit word
+    ("three year[s]", "twenty five years"). A number word with neither -- e.g. "three" inside
+    "one of three siblings", which has no unit next to it and isn't the whole value -- matches
+    neither pattern and is left unparsed.
+    """
+    whole = _NUMBER_WORD_WHOLE_RE.match(token)
+    if whole:
+        return _words_to_number(whole.group(1))
+    before_unit = _NUMBER_WORD_BEFORE_UNIT_RE.search(token)
+    if before_unit:
+        return _words_to_number(before_unit.group(1))
+    return None
+
+
 # --- audit ---
 
 AUDIT_CHECKS = ("agree", "disagree", "not_stated", "uncertain")
@@ -132,19 +225,31 @@ def normalize_sex(raw: str | None) -> str:
 def parse_age(raw: str | None) -> int | None:
     """Parse a free-text age into whole years, or None if it can't be trusted.
 
-    Rules, in order: a sub-year unit (months/weeks/days/hours) or a newborn term means 0; the
-    first integer in the string is taken as years ("45-year-old" -> 45, a "40-50" range -> 40,
-    the low end); anything with no number, or a number outside MIN_AGE..MAX_AGE, is None.
+    Rules, in order: a digit, if present, is taken first (the leftmost one -- "45-year-old"
+    -> 45, a "40-50" range -> 40, the low end). Failing that, a spelled-out cardinal number is
+    tried (zero to one hundred twenty, including hyphenated compounds like "twenty-five" and
+    "a"/"an" meaning one before a unit, e.g. "a month old" -- see _parse_number_word). Either
+    way, a sub-year unit (months/weeks/days/hours) then forces the result to 0, matching a
+    case-report age written in sub-year terms; with no number found at all, a bare newborn
+    term ("newborn", "infant", ...) is also 0. Anything else, or a number outside
+    MIN_AGE..MAX_AGE, is None.
     """
     if raw is None or _is_null_term(raw):
         return None
-    token = raw.strip().lower()
+    token = re.sub(r"\s+", " ", raw.strip().lower().replace("-", " "))
+
     match = _NUMBER_RE.search(token)
-    if match is None:
-        return 0 if any(term in token for term in _NEWBORN_TERMS) else None
+    if match is not None:
+        value = int(match.group())
+    else:
+        value = _parse_number_word(token)
+        if value is None and _A_AN_UNIT_RE.search(token):
+            value = 1
+        if value is None:
+            return 0 if any(term in token for term in _NEWBORN_TERMS) else None
+
     if any(unit in token for unit in _SUBYEAR_UNITS):
         return 0
-    value = int(match.group())
     return value if MIN_AGE <= value <= MAX_AGE else None
 
 
