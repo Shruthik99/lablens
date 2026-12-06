@@ -1,0 +1,264 @@
+{
+  "source": {
+    "dataset_revision": "c1cb55e3fb2a08bef749c0de59500ef97ca582b6",
+    "provenance": "GPT-4-written structured summaries; approximate, not chart data",
+    "scope": "training pool only; never joined to evaluation-set results"
+  },
+  "sampling": {
+    "strategy": "random",
+    "seed": 42,
+    "n_requested": 500,
+    "n_selected": 500,
+    "n_visited": 2040
+  },
+  "pool": {
+    "eligible": 30000,
+    "held_out_skipped": 0
+  },
+  "age_group": {
+    "categories": [
+      "0-17",
+      "18-44",
+      "45-64",
+      "65-79",
+      "80+",
+      "unknown"
+    ],
+    "sample_counts": {
+      "0-17": 51,
+      "18-44": 173,
+      "45-64": 157,
+      "65-79": 86,
+      "80+": 17,
+      "unknown": 16
+    },
+    "pool_counts": {
+      "0-17": 3886,
+      "18-44": 10199,
+      "45-64": 8763,
+      "65-79": 4958,
+      "80+": 1148,
+      "unknown": 1046
+    },
+    "sample_proportions": {
+      "0-17": 0.102,
+      "18-44": 0.346,
+      "45-64": 0.314,
+      "65-79": 0.172,
+      "80+": 0.034,
+      "unknown": 0.032
+    },
+    "pool_proportions": {
+      "0-17": 0.12953333333333333,
+      "18-44": 0.33996666666666664,
+      "45-64": 0.2921,
+      "65-79": 0.16526666666666667,
+      "80+": 0.038266666666666664,
+      "unknown": 0.034866666666666664
+    },
+    "total_variation_distance": 0.03466666666666664
+  },
+  "sex": {
+    "categories": [
+      "female",
+      "male",
+      "other",
+      "unknown"
+    ],
+    "sample_counts": {
+      "female": 227,
+      "male": 266,
+      "other": 0,
+      "unknown": 7
+    },
+    "pool_counts": {
+      "female": 14028,
+      "male": 15302,
+      "other": 74,
+      "unknown": 596
+    },
+    "sample_proportions": {
+      "female": 0.454,
+      "male": 0.532,
+      "other": 0.0,
+      "unknown": 0.014
+    },
+    "pool_proportions": {
+      "female": 0.4676,
+      "male": 0.5100666666666667,
+      "other": 0.0024666666666666665,
+      "unknown": 0.019866666666666668
+    },
+    "total_variation_distance": 0.021933333333333346
+  },
+  "age_group_by_sex": {
+    "categories": [
+      "0-17|female",
+      "0-17|male",
+      "0-17|other",
+      "0-17|unknown",
+      "18-44|female",
+      "18-44|male",
+      "18-44|other",
+      "18-44|unknown",
+      "45-64|female",
+      "45-64|male",
+      "45-64|other",
+      "45-64|unknown",
+      "65-79|female",
+      "65-79|male",
+      "65-79|other",
+      "65-79|unknown",
+      "80+|female",
+      "80+|male",
+      "80+|other",
+      "80+|unknown",
+      "unknown|female",
+      "unknown|male",
+      "unknown|other",
+      "unknown|unknown"
+    ],
+    "sample_counts": {
+      "0-17|female": 21,
+      "0-17|male": 30,
+      "0-17|other": 0,
+      "0-17|unknown": 0,
+      "18-44|female": 79,
+      "18-44|male": 91,
+      "18-44|other": 0,
+      "18-44|unknown": 3,
+      "45-64|female": 68,
+      "45-64|male": 89,
+      "45-64|other": 0,
+      "45-64|unknown": 0,
+      "65-79|female": 43,
+      "65-79|male": 43,
+      "65-79|other": 0,
+      "65-79|unknown": 0,
+      "80+|female": 9,
+      "80+|male": 8,
+      "80+|other": 0,
+      "80+|unknown": 0,
+      "unknown|female": 7,
+      "unknown|male": 5,
+      "unknown|other": 0,
+      "unknown|unknown": 4
+    },
+    "pool_counts": {
+      "0-17|female": 1793,
+      "0-17|male": 2054,
+      "0-17|other": 21,
+      "0-17|unknown": 18,
+      "18-44|female": 5204,
+      "18-44|male": 4871,
+      "18-44|other": 13,
+      "18-44|unknown": 111,
+      "45-64|female": 3985,
+      "45-64|male": 4723,
+      "45-64|other": 14,
+      "45-64|unknown": 41,
+      "65-79|female": 2130,
+      "65-79|male": 2812,
+      "65-79|other": 11,
+      "65-79|unknown": 5,
+      "80+|female": 608,
+      "80+|male": 528,
+      "80+|other": 6,
+      "80+|unknown": 6,
+      "unknown|female": 308,
+      "unknown|male": 314,
+      "unknown|other": 9,
+      "unknown|unknown": 415
+    },
+    "sample_proportions": {
+      "0-17|female": 0.042,
+      "0-17|male": 0.06,
+      "0-17|other": 0.0,
+      "0-17|unknown": 0.0,
+      "18-44|female": 0.158,
+      "18-44|male": 0.182,
+      "18-44|other": 0.0,
+      "18-44|unknown": 0.006,
+      "45-64|female": 0.136,
+      "45-64|male": 0.178,
+      "45-64|other": 0.0,
+      "45-64|unknown": 0.0,
+      "65-79|female": 0.086,
+      "65-79|male": 0.086,
+      "65-79|other": 0.0,
+      "65-79|unknown": 0.0,
+      "80+|female": 0.018,
+      "80+|male": 0.016,
+      "80+|other": 0.0,
+      "80+|unknown": 0.0,
+      "unknown|female": 0.014,
+      "unknown|male": 0.01,
+      "unknown|other": 0.0,
+      "unknown|unknown": 0.008
+    },
+    "pool_proportions": {
+      "0-17|female": 0.05976666666666667,
+      "0-17|male": 0.06846666666666666,
+      "0-17|other": 0.0007,
+      "0-17|unknown": 0.0006,
+      "18-44|female": 0.17346666666666666,
+      "18-44|male": 0.16236666666666666,
+      "18-44|other": 0.0004333333333333333,
+      "18-44|unknown": 0.0037,
+      "45-64|female": 0.13283333333333333,
+      "45-64|male": 0.15743333333333334,
+      "45-64|other": 0.00046666666666666666,
+      "45-64|unknown": 0.0013666666666666666,
+      "65-79|female": 0.071,
+      "65-79|male": 0.09373333333333334,
+      "65-79|other": 0.00036666666666666667,
+      "65-79|unknown": 0.00016666666666666666,
+      "80+|female": 0.020266666666666665,
+      "80+|male": 0.0176,
+      "80+|other": 0.0002,
+      "80+|unknown": 0.0002,
+      "unknown|female": 0.010266666666666667,
+      "unknown|male": 0.010466666666666668,
+      "unknown|other": 0.0003,
+      "unknown|unknown": 0.013833333333333333
+    },
+    "total_variation_distance": 0.0644
+  },
+  "label_distribution": {
+    "medications_per_example": {
+      "1": 270,
+      "2": 117,
+      "3": 53,
+      "4": 36,
+      "5": 12,
+      "6": 7,
+      "7": 3,
+      "8": 1,
+      "9": 1
+    }
+  },
+  "weak_label_attrition": {
+    "note": "notes dropped by the empty-medication filter, per stratum; selection, not eligibility, so excluded from the pool denominator above",
+    "dropped_by_stratum": {
+      "0-17|female": 97,
+      "0-17|male": 136,
+      "0-17|other": 4,
+      "18-44|female": 253,
+      "18-44|male": 249,
+      "18-44|unknown": 6,
+      "45-64|female": 192,
+      "45-64|male": 261,
+      "45-64|other": 1,
+      "45-64|unknown": 4,
+      "65-79|female": 99,
+      "65-79|male": 121,
+      "65-79|unknown": 2,
+      "80+|female": 25,
+      "80+|male": 34,
+      "unknown|female": 10,
+      "unknown|male": 12,
+      "unknown|unknown": 34
+    },
+    "total_dropped": 1540
+  }
+}

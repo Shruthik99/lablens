@@ -20,6 +20,17 @@ another with `--lexicon-mode` on `lablens.evaluate`. See
 [docs/decisions/0001-rxnorm-lexicon-ambiguity.md](docs/decisions/0001-rxnorm-lexicon-ambiguity.md)
 and compare configurations with `make eval-modes`.
 
+## Bias and subgroup robustness
+`make bias` measures who the training sample represents (age/sex from the notes' GPT-written
+summaries, with an explicit `unknown` category and no imputation) and where extraction quality
+is uneven across slices of the evaluation sets (brand vs generic, abbreviation vs full name,
+sentence length, gold-drug count). Slices are fixed from the gold annotations before any run
+record is read, never from predictions, and the evaluation sets carry no demographics -- so
+training-pool demographics are never joined to evaluation results. `prepare_t5_data` gained an
+opt-in stratified sampler (`bias.sampling.strategy`, default `random`, which is byte-identical
+to the previous behaviour). See [docs/bias.md](docs/bias.md) for results, limitations, and the
+held-out-exclusion defect it turned up.
+
 ## Scope
 - Research prototype, not medical advice, not for clinical use. No regulatory claims are made.
 - Explains what a document says; does not judge severity or give medical advice.

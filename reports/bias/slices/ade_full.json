@@ -1,0 +1,1119 @@
+{
+  "dataset": "ade",
+  "tier": "full",
+  "sample_fingerprint": "0ccfcb36b480",
+  "scope": "evaluation-set slices describe text and drug properties, not patients; these sets carry no demographics and are never joined to training-pool demographics",
+  "lexicon": {
+    "mode": "with_brands_context",
+    "sha256": "c98b7e50476c7fa0a5008f611670d79be842aae6e600d44fed142eb9ce909bb2",
+    "rxnorm_version": "02-Nov-2026"
+  },
+  "settings": {
+    "length_bins": [
+      100,
+      152
+    ],
+    "min_support": 30,
+    "bootstrap_seed": 42,
+    "bootstrap_resamples": 1000,
+    "duplicate_grouping": false
+  },
+  "extractors": {
+    "rules": {
+      "drug_class": {
+        "applicable": true,
+        "n_sentences": 2986,
+        "overall": {
+          "support": 2986,
+          "n_gold_mentions": 2986,
+          "n_predicted": 2634,
+          "tp": 2308,
+          "fp": 326,
+          "fn": 678,
+          "recall": 0.7729403884795714,
+          "precision_scope_limited": 0.8762338648443432,
+          "f1_scope_limited": 0.8213523131672598
+        },
+        "groups": {
+          "brand": {
+            "support": 22,
+            "n_gold_mentions": 22,
+            "n_predicted": 22,
+            "tp": 22,
+            "fp": 0,
+            "fn": 0,
+            "recall": 1.0,
+            "precision_scope_limited": 1.0,
+            "f1_scope_limited": 1.0,
+            "exploratory": true,
+            "confidence_intervals": {
+              "recall": [
+                1.0,
+                1.0
+              ],
+              "precision": [
+                1.0,
+                1.0
+              ],
+              "f1": [
+                1.0,
+                1.0
+              ]
+            }
+          },
+          "generic": {
+            "support": 2300,
+            "n_gold_mentions": 2300,
+            "n_predicted": 2433,
+            "tp": 2257,
+            "fp": 176,
+            "fn": 43,
+            "recall": 0.981304347826087,
+            "precision_scope_limited": 0.9276613234689683,
+            "f1_scope_limited": 0.9537291358546377,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.9753610875106202,
+                0.9864805931094636
+              ],
+              "precision": [
+                0.9175510204081633,
+                0.9389987379049222
+              ],
+              "f1": [
+                0.9474994812201701,
+                0.9601863617111394
+              ]
+            }
+          },
+          "not_in_lexicon": {
+            "support": 664,
+            "n_gold_mentions": 664,
+            "n_predicted": 179,
+            "tp": 29,
+            "fp": 150,
+            "fn": 635,
+            "recall": 0.043674698795180725,
+            "precision_scope_limited": 0.16201117318435754,
+            "f1_scope_limited": 0.06880189798339265,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.028901734104046242,
+                0.06051873198847262
+              ],
+              "precision": [
+                0.1111111111111111,
+                0.22093023255813954
+              ],
+              "f1": [
+                0.045871559633027525,
+                0.0951188986232791
+              ]
+            }
+          }
+        },
+        "differences": {
+          "brand vs generic": {
+            "recall": [
+              -0.024638912489379772,
+              -0.013519406890536434
+            ],
+            "precision": [
+              -0.08244897959183672,
+              -0.061001262095077835
+            ],
+            "f1": [
+              -0.05250051877982986,
+              -0.03981363828886064
+            ]
+          },
+          "brand vs not_in_lexicon": {
+            "recall": [
+              -0.9710982658959537,
+              -0.9394812680115274
+            ],
+            "precision": [
+              -0.8888888888888888,
+              -0.7790697674418605
+            ],
+            "f1": [
+              -0.9541284403669725,
+              -0.9048811013767208
+            ]
+          },
+          "generic vs not_in_lexicon": {
+            "recall": [
+              -0.954034992413315,
+              -0.9200003836057847
+            ],
+            "precision": [
+              -0.8167307903704518,
+              -0.7045954828100719
+            ],
+            "f1": [
+              -0.9083333586586883,
+              -0.8577247324050393
+            ]
+          }
+        },
+        "reportable_groups": [
+          "generic",
+          "not_in_lexicon"
+        ],
+        "exploratory_groups": [
+          "brand"
+        ],
+        "fairlearn": {
+          "recall_difference": 0.9563253012048193,
+          "recall_ratio": 0.043674698795180725,
+          "recall_group_min": 0.043674698795180725,
+          "recall_group_max": 1.0
+        }
+      },
+      "abbreviation": {
+        "applicable": true,
+        "n_sentences": 2986,
+        "overall": {
+          "support": 2986,
+          "n_gold_mentions": 2986,
+          "n_predicted": 2634,
+          "tp": 2308,
+          "fp": 326,
+          "fn": 678,
+          "recall": 0.7729403884795714,
+          "precision_scope_limited": 0.8762338648443432,
+          "f1_scope_limited": 0.8213523131672598
+        },
+        "groups": {
+          "abbrev": {
+            "support": 147,
+            "n_gold_mentions": 147,
+            "n_predicted": 13,
+            "tp": 0,
+            "fp": 13,
+            "fn": 147,
+            "recall": 0.0,
+            "precision_scope_limited": 0.0,
+            "f1_scope_limited": null,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.0,
+                0.0
+              ],
+              "precision": [
+                0.0,
+                0.0
+              ],
+              "f1": null
+            }
+          },
+          "full_name": {
+            "support": 2839,
+            "n_gold_mentions": 2839,
+            "n_predicted": 2621,
+            "tp": 2308,
+            "fp": 313,
+            "fn": 531,
+            "recall": 0.8129623106727721,
+            "precision_scope_limited": 0.8805799313239222,
+            "f1_scope_limited": 0.8454212454212454,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.798087141339001,
+                0.8267605633802817
+              ],
+              "precision": [
+                0.8678463855421686,
+                0.8935114503816793
+              ],
+              "f1": [
+                0.833548863846296,
+                0.8565678741309916
+              ]
+            }
+          }
+        },
+        "differences": {
+          "abbrev vs full_name": {
+            "recall": [
+              0.798087141339001,
+              0.8267605633802817
+            ],
+            "precision": [
+              0.8678463855421686,
+              0.8935114503816793
+            ],
+            "f1": null
+          }
+        },
+        "reportable_groups": [
+          "abbrev",
+          "full_name"
+        ],
+        "exploratory_groups": [],
+        "fairlearn": {
+          "recall_difference": 0.8129623106727721,
+          "recall_ratio": 0.0,
+          "recall_group_min": 0.0,
+          "recall_group_max": 0.8129623106727721
+        }
+      },
+      "length_bin": {
+        "applicable": true,
+        "n_sentences": 3417,
+        "overall": {
+          "support": 3417,
+          "n_gold_mentions": 3940,
+          "n_predicted": 3355,
+          "tp": 2969,
+          "fp": 386,
+          "fn": 962,
+          "recall": 0.7558375634517767,
+          "precision_scope_limited": 0.8849478390461997,
+          "f1_scope_limited": 0.8153129805132083
+        },
+        "groups": {
+          "long": {
+            "support": 1110,
+            "n_gold_mentions": 1392,
+            "n_predicted": 1181,
+            "tp": 996,
+            "fp": 185,
+            "fn": 392,
+            "recall": 0.7183908045977011,
+            "precision_scope_limited": 0.8433530906011855,
+            "f1_scope_limited": 0.7758725450177455,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.693062368605466,
+                0.7408431237042156
+              ],
+              "precision": [
+                0.8220757825370676,
+                0.8641542506573181
+              ],
+              "f1": [
+                0.7564258375061157,
+                0.793245688748079
+              ]
+            }
+          },
+          "medium": {
+            "support": 1128,
+            "n_gold_mentions": 1274,
+            "n_predicted": 1071,
+            "tp": 951,
+            "fp": 120,
+            "fn": 318,
+            "recall": 0.750392464678179,
+            "precision_scope_limited": 0.8879551820728291,
+            "f1_scope_limited": 0.8133986445682077,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.7254901960784313,
+                0.7752895752895753
+              ],
+              "precision": [
+                0.868421052631579,
+                0.9061075660893345
+              ],
+              "f1": [
+                0.7942997521148053,
+                0.8306682277595222
+              ]
+            }
+          },
+          "short": {
+            "support": 1179,
+            "n_gold_mentions": 1274,
+            "n_predicted": 1103,
+            "tp": 1022,
+            "fp": 81,
+            "fn": 252,
+            "recall": 0.8021978021978022,
+            "precision_scope_limited": 0.9265639165911151,
+            "f1_scope_limited": 0.8599074463609593,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.7809820732657833,
+                0.8238636363636364
+              ],
+              "precision": [
+                0.9106145251396648,
+                0.9423942394239424
+              ],
+              "f1": [
+                0.8451882845188284,
+                0.8753036437246964
+              ]
+            }
+          }
+        },
+        "differences": {
+          "long vs medium": {
+            "recall": [
+              -0.0005687150837988542,
+              0.06474943708794445
+            ],
+            "precision": [
+              0.01711290898986617,
+              0.07120227121487155
+            ],
+            "f1": [
+              0.012311742544007243,
+              0.06256008107098099
+            ]
+          },
+          "long vs short": {
+            "recall": [
+              0.05222691690976733,
+              0.11734944180634443
+            ],
+            "precision": [
+              0.05774180089457026,
+              0.1088024655675991
+            ],
+            "f1": [
+              0.05957141241954034,
+              0.1082985794088206
+            ]
+          },
+          "medium vs short": {
+            "recall": [
+              0.019227014701602707,
+              0.08426942567567564
+            ],
+            "precision": [
+              0.014249304496096182,
+              0.06305800579119525
+            ],
+            "f1": [
+              0.02362580404890291,
+              0.0718352285034376
+            ]
+          }
+        },
+        "reportable_groups": [
+          "long",
+          "medium",
+          "short"
+        ],
+        "exploratory_groups": [],
+        "fairlearn": {
+          "recall_difference": 0.08380699760010113,
+          "recall_ratio": 0.8955282632656274,
+          "recall_group_min": 0.7183908045977011,
+          "recall_group_max": 0.8021978021978022
+        }
+      },
+      "gold_count": {
+        "applicable": true,
+        "n_sentences": 3417,
+        "overall": {
+          "support": 3417,
+          "n_gold_mentions": 3940,
+          "n_predicted": 3355,
+          "tp": 2969,
+          "fp": 386,
+          "fn": 962,
+          "recall": 0.7558375634517767,
+          "precision_scope_limited": 0.8849478390461997,
+          "f1_scope_limited": 0.8153129805132083
+        },
+        "groups": {
+          "multiple": {
+            "support": 431,
+            "n_gold_mentions": 954,
+            "n_predicted": 721,
+            "tp": 661,
+            "fp": 60,
+            "fn": 284,
+            "recall": 0.7023060796645703,
+            "precision_scope_limited": 0.9167822468793343,
+            "f1_scope_limited": 0.7953386299637952,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.6694560669456067,
+                0.7343283582089553
+              ],
+              "precision": [
+                0.8954802259887006,
+                0.9385065885797951
+              ],
+              "f1": [
+                0.7702303603071472,
+                0.8193890300375759
+              ]
+            }
+          },
+          "single": {
+            "support": 2986,
+            "n_gold_mentions": 2986,
+            "n_predicted": 2634,
+            "tp": 2308,
+            "fp": 326,
+            "fn": 678,
+            "recall": 0.7729403884795714,
+            "precision_scope_limited": 0.8762338648443432,
+            "f1_scope_limited": 0.8213523131672598,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.7577388963660835,
+                0.788313856427379
+              ],
+              "precision": [
+                0.8636706948640483,
+                0.8879508825786646
+              ],
+              "f1": [
+                0.8104102656786553,
+                0.8328310583229923
+              ]
+            }
+          }
+        },
+        "differences": {
+          "multiple vs single": {
+            "recall": [
+              0.034087725447094375,
+              0.1057457457457458
+            ],
+            "precision": [
+              -0.06525906442767104,
+              -0.01751954649162535
+            ],
+            "f1": [
+              -0.0013770027351666103,
+              0.053565468121400506
+            ]
+          }
+        },
+        "reportable_groups": [
+          "multiple",
+          "single"
+        ],
+        "exploratory_groups": [],
+        "fairlearn": {
+          "recall_difference": 0.0706343088150011,
+          "recall_ratio": 0.9086160978675939,
+          "recall_group_min": 0.7023060796645703,
+          "recall_group_max": 0.7729403884795714
+        }
+      },
+      "dataset": {
+        "applicable": true,
+        "n_sentences": 3417,
+        "overall": {
+          "support": 3417,
+          "n_gold_mentions": 3940,
+          "n_predicted": 3355,
+          "tp": 2969,
+          "fp": 386,
+          "fn": 962,
+          "recall": 0.7558375634517767,
+          "precision_scope_limited": 0.8849478390461997,
+          "f1_scope_limited": 0.8153129805132083
+        },
+        "groups": {
+          "ade": {
+            "support": 3417,
+            "n_gold_mentions": 3940,
+            "n_predicted": 3355,
+            "tp": 2969,
+            "fp": 386,
+            "fn": 962,
+            "recall": 0.7558375634517767,
+            "precision_scope_limited": 0.8849478390461997,
+            "f1_scope_limited": 0.8153129805132083,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.7417085427135678,
+                0.7696016239533113
+              ],
+              "precision": [
+                0.874071874071874,
+                0.895870736086176
+              ],
+              "f1": [
+                0.8042905222173998,
+                0.8252984180125885
+              ]
+            }
+          }
+        },
+        "differences": {},
+        "reportable_groups": [
+          "ade"
+        ],
+        "exploratory_groups": [],
+        "fairlearn": {
+          "recall_difference": 0.0,
+          "recall_ratio": 1.0,
+          "recall_group_min": 0.7558375634517767,
+          "recall_group_max": 0.7558375634517767
+        }
+      }
+    },
+    "t5": {
+      "drug_class": {
+        "applicable": true,
+        "n_sentences": 2986,
+        "overall": {
+          "support": 2986,
+          "n_gold_mentions": 2986,
+          "n_predicted": 2947,
+          "tp": 2696,
+          "fp": 251,
+          "fn": 290,
+          "recall": 0.9028801071667782,
+          "precision_scope_limited": 0.9148286392941974,
+          "f1_scope_limited": 0.9088151019720208
+        },
+        "groups": {
+          "brand": {
+            "support": 22,
+            "n_gold_mentions": 22,
+            "n_predicted": 20,
+            "tp": 20,
+            "fp": 0,
+            "fn": 2,
+            "recall": 0.9090909090909091,
+            "precision_scope_limited": 1.0,
+            "f1_scope_limited": 0.9523809523809523,
+            "exploratory": true,
+            "confidence_intervals": {
+              "recall": [
+                0.7647058823529411,
+                1.0
+              ],
+              "precision": [
+                1.0,
+                1.0
+              ],
+              "f1": [
+                0.8666666666666666,
+                1.0
+              ]
+            }
+          },
+          "generic": {
+            "support": 2300,
+            "n_gold_mentions": 2300,
+            "n_predicted": 2303,
+            "tp": 2183,
+            "fp": 120,
+            "fn": 117,
+            "recall": 0.9491304347826087,
+            "precision_scope_limited": 0.9478940512375162,
+            "f1_scope_limited": 0.9485118401042797,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.9394069617533305,
+                0.9575757575757575
+              ],
+              "precision": [
+                0.9384073911130665,
+                0.9567286888792731
+              ],
+              "f1": [
+                0.939236111111111,
+                0.9569522169608266
+              ]
+            }
+          },
+          "not_in_lexicon": {
+            "support": 664,
+            "n_gold_mentions": 664,
+            "n_predicted": 624,
+            "tp": 493,
+            "fp": 131,
+            "fn": 171,
+            "recall": 0.7424698795180723,
+            "precision_scope_limited": 0.7900641025641025,
+            "f1_scope_limited": 0.765527950310559,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.7116279069767442,
+                0.776255707762557
+              ],
+              "precision": [
+                0.7577741407528642,
+                0.8239644970414202
+              ],
+              "f1": [
+                0.7361563517915308,
+                0.7968253968253969
+              ]
+            }
+          }
+        },
+        "differences": {
+          "brand vs generic": {
+            "recall": [
+              -0.05427702996092054,
+              0.1817109740894235
+            ],
+            "precision": [
+              -0.06159260888693352,
+              -0.04327131112072691
+            ],
+            "f1": [
+              -0.05448305448305457,
+              0.07992089675695702
+            ]
+          },
+          "brand vs not_in_lexicon": {
+            "recall": [
+              -0.27108433734939763,
+              -0.011651323360184151
+            ],
+            "precision": [
+              -0.2422258592471358,
+              -0.17603550295857984
+            ],
+            "f1": [
+              -0.24744027303754268,
+              -0.094949494949495
+            ]
+          },
+          "generic vs not_in_lexicon": {
+            "recall": [
+              -0.23873090444400846,
+              -0.17128459960078724
+            ],
+            "precision": [
+              -0.19261465369729136,
+              -0.12268361243222359
+            ],
+            "f1": [
+              -0.2145054129324836,
+              -0.14876597475014686
+            ]
+          }
+        },
+        "reportable_groups": [
+          "generic",
+          "not_in_lexicon"
+        ],
+        "exploratory_groups": [
+          "brand"
+        ],
+        "fairlearn": {
+          "recall_difference": 0.20666055526453642,
+          "recall_ratio": 0.7822632720529392,
+          "recall_group_min": 0.7424698795180723,
+          "recall_group_max": 0.9491304347826087
+        }
+      },
+      "abbreviation": {
+        "applicable": true,
+        "n_sentences": 2986,
+        "overall": {
+          "support": 2986,
+          "n_gold_mentions": 2986,
+          "n_predicted": 2947,
+          "tp": 2696,
+          "fp": 251,
+          "fn": 290,
+          "recall": 0.9028801071667782,
+          "precision_scope_limited": 0.9148286392941974,
+          "f1_scope_limited": 0.9088151019720208
+        },
+        "groups": {
+          "abbrev": {
+            "support": 147,
+            "n_gold_mentions": 147,
+            "n_predicted": 117,
+            "tp": 95,
+            "fp": 22,
+            "fn": 52,
+            "recall": 0.6462585034013606,
+            "precision_scope_limited": 0.811965811965812,
+            "f1_scope_limited": 0.7196969696969697,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.5662650602409639,
+                0.7243589743589743
+              ],
+              "precision": [
+                0.7321428571428571,
+                0.8899082568807339
+              ],
+              "f1": [
+                0.6428571428571429,
+                0.7908496732026145
+              ]
+            }
+          },
+          "full_name": {
+            "support": 2839,
+            "n_gold_mentions": 2839,
+            "n_predicted": 2830,
+            "tp": 2601,
+            "fp": 229,
+            "fn": 238,
+            "recall": 0.9161676646706587,
+            "precision_scope_limited": 0.9190812720848056,
+            "f1_scope_limited": 0.9176221555829952,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.9058407079646018,
+                0.9268206039076377
+              ],
+              "precision": [
+                0.9093805309734513,
+                0.9294576391350585
+              ],
+              "f1": [
+                0.9082194212675307,
+                0.9274951249778408
+              ]
+            }
+          }
+        },
+        "differences": {
+          "abbrev vs full_name": {
+            "recall": [
+              0.1903904087282201,
+              0.3526039337653757
+            ],
+            "precision": [
+              0.02808080495834553,
+              0.18842323254087967
+            ],
+            "f1": [
+              0.12710130386446084,
+              0.2786022525509977
+            ]
+          }
+        },
+        "reportable_groups": [
+          "abbrev",
+          "full_name"
+        ],
+        "exploratory_groups": [],
+        "fairlearn": {
+          "recall_difference": 0.2699091612692981,
+          "recall_ratio": 0.7053932684184786,
+          "recall_group_min": 0.6462585034013606,
+          "recall_group_max": 0.9161676646706587
+        }
+      },
+      "length_bin": {
+        "applicable": true,
+        "n_sentences": 3417,
+        "overall": {
+          "support": 3417,
+          "n_gold_mentions": 3940,
+          "n_predicted": 3545,
+          "tp": 3270,
+          "fp": 275,
+          "fn": 661,
+          "recall": 0.832233502538071,
+          "precision_scope_limited": 0.922425952045134,
+          "f1_scope_limited": 0.875011705430769
+        },
+        "groups": {
+          "long": {
+            "support": 1110,
+            "n_gold_mentions": 1392,
+            "n_predicted": 1198,
+            "tp": 1085,
+            "fp": 113,
+            "fn": 303,
+            "recall": 0.7823275862068966,
+            "precision_scope_limited": 0.9056761268781303,
+            "f1_scope_limited": 0.8394950943927088,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.7603946441155743,
+                0.805316091954023
+              ],
+              "precision": [
+                0.8885964912280702,
+                0.9230769230769231
+              ],
+              "f1": [
+                0.8215960633902406,
+                0.8576441934865816
+              ]
+            }
+          },
+          "medium": {
+            "support": 1128,
+            "n_gold_mentions": 1274,
+            "n_predicted": 1161,
+            "tp": 1073,
+            "fp": 88,
+            "fn": 196,
+            "recall": 0.8461538461538461,
+            "precision_scope_limited": 0.9242032730404823,
+            "f1_scope_limited": 0.8834580838323354,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.825287356321839,
+                0.8671383647798742
+              ],
+              "precision": [
+                0.9075907590759076,
+                0.94
+              ],
+              "f1": [
+                0.8659948774782019,
+                0.8998152078964821
+              ]
+            }
+          },
+          "short": {
+            "support": 1179,
+            "n_gold_mentions": 1274,
+            "n_predicted": 1186,
+            "tp": 1112,
+            "fp": 74,
+            "fn": 162,
+            "recall": 0.8728414442700158,
+            "precision_scope_limited": 0.9376053962900506,
+            "f1_scope_limited": 0.9040650406504066,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.8524844720496895,
+                0.8933333333333333
+              ],
+              "precision": [
+                0.9229466553767993,
+                0.9515859766277128
+              ],
+              "f1": [
+                0.888155179529509,
+                0.9201331114808652
+              ]
+            }
+          }
+        },
+        "differences": {
+          "long vs medium": {
+            "recall": [
+              0.03323168626232287,
+              0.09497039380122907
+            ],
+            "precision": [
+              -0.004291375774751693,
+              0.042837899584023176
+            ],
+            "f1": [
+              0.021010726192056572,
+              0.06751964560622237
+            ]
+          },
+          "long vs short": {
+            "recall": [
+              0.05834097065001875,
+              0.12129683167685745
+            ],
+            "precision": [
+              0.00966950767792285,
+              0.053843224143826585
+            ],
+            "f1": [
+              0.03988090171151937,
+              0.08960689042668413
+            ]
+          },
+          "medium vs short": {
+            "recall": [
+              -0.00024179009863289913,
+              0.05378537935017902
+            ],
+            "precision": [
+              -0.00882112172277738,
+              0.03454160334817935
+            ],
+            "f1": [
+              -0.0023566618751031942,
+              0.043727128962666395
+            ]
+          }
+        },
+        "reportable_groups": [
+          "long",
+          "medium",
+          "short"
+        ],
+        "exploratory_groups": [],
+        "fairlearn": {
+          "recall_difference": 0.09051385806311918,
+          "recall_ratio": 0.8962997705284048,
+          "recall_group_min": 0.7823275862068966,
+          "recall_group_max": 0.8728414442700158
+        }
+      },
+      "gold_count": {
+        "applicable": true,
+        "n_sentences": 3417,
+        "overall": {
+          "support": 3417,
+          "n_gold_mentions": 3940,
+          "n_predicted": 3545,
+          "tp": 3270,
+          "fp": 275,
+          "fn": 661,
+          "recall": 0.832233502538071,
+          "precision_scope_limited": 0.922425952045134,
+          "f1_scope_limited": 0.875011705430769
+        },
+        "groups": {
+          "multiple": {
+            "support": 431,
+            "n_gold_mentions": 954,
+            "n_predicted": 598,
+            "tp": 574,
+            "fp": 24,
+            "fn": 371,
+            "recall": 0.6111111111111112,
+            "precision_scope_limited": 0.959866220735786,
+            "f1_scope_limited": 0.7467770549970433,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.5856573705179283,
+                0.6390532544378699
+              ],
+              "precision": [
+                0.9423076923076923,
+                0.9744897959183674
+              ],
+              "f1": [
+                0.7242638283577472,
+                0.7697206103292856
+              ]
+            }
+          },
+          "single": {
+            "support": 2986,
+            "n_gold_mentions": 2986,
+            "n_predicted": 2947,
+            "tp": 2696,
+            "fp": 251,
+            "fn": 290,
+            "recall": 0.9028801071667782,
+            "precision_scope_limited": 0.9148286392941974,
+            "f1_scope_limited": 0.9088151019720208,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.8931524975190208,
+                0.913563829787234
+              ],
+              "precision": [
+                0.9046811397557666,
+                0.9249569707401033
+              ],
+              "f1": [
+                0.8993784646396774,
+                0.9190916736753574
+              ]
+            }
+          }
+        },
+        "differences": {
+          "multiple vs single": {
+            "recall": [
+              0.26336195239306204,
+              0.3191137497848908
+            ],
+            "precision": [
+              -0.06343709419562837,
+              -0.02510332527310455
+            ],
+            "f1": [
+              0.1378599872708023,
+              0.18523005105818469
+            ]
+          }
+        },
+        "reportable_groups": [
+          "multiple",
+          "single"
+        ],
+        "exploratory_groups": [],
+        "fairlearn": {
+          "recall_difference": 0.2917689960556671,
+          "recall_ratio": 0.6768463567424993,
+          "recall_group_min": 0.6111111111111112,
+          "recall_group_max": 0.9028801071667782
+        }
+      },
+      "dataset": {
+        "applicable": true,
+        "n_sentences": 3417,
+        "overall": {
+          "support": 3417,
+          "n_gold_mentions": 3940,
+          "n_predicted": 3545,
+          "tp": 3270,
+          "fp": 275,
+          "fn": 661,
+          "recall": 0.832233502538071,
+          "precision_scope_limited": 0.922425952045134,
+          "f1_scope_limited": 0.875011705430769
+        },
+        "groups": {
+          "ade": {
+            "support": 3417,
+            "n_gold_mentions": 3940,
+            "n_predicted": 3545,
+            "tp": 3270,
+            "fp": 275,
+            "fn": 661,
+            "recall": 0.832233502538071,
+            "precision_scope_limited": 0.922425952045134,
+            "f1_scope_limited": 0.875011705430769,
+            "exploratory": false,
+            "confidence_intervals": {
+              "recall": [
+                0.8213387015601409,
+                0.8439989719866359
+              ],
+              "precision": [
+                0.9133614627285513,
+                0.9316718006160739
+              ],
+              "f1": [
+                0.8657281818901024,
+                0.8846581995463548
+              ]
+            }
+          }
+        },
+        "differences": {},
+        "reportable_groups": [
+          "ade"
+        ],
+        "exploratory_groups": [],
+        "fairlearn": {
+          "recall_difference": 0.0,
+          "recall_ratio": 1.0,
+          "recall_group_min": 0.832233502538071,
+          "recall_group_max": 0.832233502538071
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,256 @@
+{
+  "scope": "training-sample composition only; no demographic fairness claim is made or testable here, and no model was retrained",
+  "before": {
+    "strategy": "random",
+    "n_selected": 500
+  },
+  "after": {
+    "strategy": "proportional",
+    "n_selected": 500
+  },
+  "representation": {
+    "age_group": {
+      "tvd_before": 0.03466666666666664,
+      "tvd_after": 0.002666666666666668,
+      "tvd_change": -0.03199999999999997,
+      "counts_before": {
+        "0-17": 51,
+        "18-44": 173,
+        "45-64": 157,
+        "65-79": 86,
+        "80+": 17,
+        "unknown": 16
+      },
+      "counts_after": {
+        "0-17": 64,
+        "18-44": 170,
+        "45-64": 147,
+        "65-79": 83,
+        "80+": 19,
+        "unknown": 17
+      },
+      "proportions_before": {
+        "0-17": 0.102,
+        "18-44": 0.346,
+        "45-64": 0.314,
+        "65-79": 0.172,
+        "80+": 0.034,
+        "unknown": 0.032
+      },
+      "proportions_after": {
+        "0-17": 0.128,
+        "18-44": 0.34,
+        "45-64": 0.294,
+        "65-79": 0.166,
+        "80+": 0.038,
+        "unknown": 0.034
+      },
+      "pool_proportions": {
+        "0-17": 0.12953333333333333,
+        "18-44": 0.33996666666666664,
+        "45-64": 0.2921,
+        "65-79": 0.16526666666666667,
+        "80+": 0.038266666666666664,
+        "unknown": 0.034866666666666664
+      }
+    },
+    "sex": {
+      "tvd_before": 0.021933333333333346,
+      "tvd_after": 0.002533333333333308,
+      "tvd_change": -0.01940000000000004,
+      "counts_before": {
+        "female": 227,
+        "male": 266,
+        "other": 0,
+        "unknown": 7
+      },
+      "counts_after": {
+        "female": 235,
+        "male": 255,
+        "other": 0,
+        "unknown": 10
+      },
+      "proportions_before": {
+        "female": 0.454,
+        "male": 0.532,
+        "other": 0.0,
+        "unknown": 0.014
+      },
+      "proportions_after": {
+        "female": 0.47,
+        "male": 0.51,
+        "other": 0.0,
+        "unknown": 0.02
+      },
+      "pool_proportions": {
+        "female": 0.4676,
+        "male": 0.5100666666666667,
+        "other": 0.0024666666666666665,
+        "unknown": 0.019866666666666668
+      }
+    },
+    "age_group_by_sex": {
+      "tvd_before": 0.0644,
+      "tvd_after": 0.005266666666666652,
+      "tvd_change": -0.05913333333333334,
+      "counts_before": {
+        "0-17|female": 21,
+        "0-17|male": 30,
+        "0-17|other": 0,
+        "0-17|unknown": 0,
+        "18-44|female": 79,
+        "18-44|male": 91,
+        "18-44|other": 0,
+        "18-44|unknown": 3,
+        "45-64|female": 68,
+        "45-64|male": 89,
+        "45-64|other": 0,
+        "45-64|unknown": 0,
+        "65-79|female": 43,
+        "65-79|male": 43,
+        "65-79|other": 0,
+        "65-79|unknown": 0,
+        "80+|female": 9,
+        "80+|male": 8,
+        "80+|other": 0,
+        "80+|unknown": 0,
+        "unknown|female": 7,
+        "unknown|male": 5,
+        "unknown|other": 0,
+        "unknown|unknown": 4
+      },
+      "counts_after": {
+        "0-17|female": 30,
+        "0-17|male": 34,
+        "0-17|other": 0,
+        "0-17|unknown": 0,
+        "18-44|female": 87,
+        "18-44|male": 81,
+        "18-44|other": 0,
+        "18-44|unknown": 2,
+        "45-64|female": 67,
+        "45-64|male": 79,
+        "45-64|other": 0,
+        "45-64|unknown": 1,
+        "65-79|female": 36,
+        "65-79|male": 47,
+        "65-79|other": 0,
+        "65-79|unknown": 0,
+        "80+|female": 10,
+        "80+|male": 9,
+        "80+|other": 0,
+        "80+|unknown": 0,
+        "unknown|female": 5,
+        "unknown|male": 5,
+        "unknown|other": 0,
+        "unknown|unknown": 7
+      },
+      "proportions_before": {
+        "0-17|female": 0.042,
+        "0-17|male": 0.06,
+        "0-17|other": 0.0,
+        "0-17|unknown": 0.0,
+        "18-44|female": 0.158,
+        "18-44|male": 0.182,
+        "18-44|other": 0.0,
+        "18-44|unknown": 0.006,
+        "45-64|female": 0.136,
+        "45-64|male": 0.178,
+        "45-64|other": 0.0,
+        "45-64|unknown": 0.0,
+        "65-79|female": 0.086,
+        "65-79|male": 0.086,
+        "65-79|other": 0.0,
+        "65-79|unknown": 0.0,
+        "80+|female": 0.018,
+        "80+|male": 0.016,
+        "80+|other": 0.0,
+        "80+|unknown": 0.0,
+        "unknown|female": 0.014,
+        "unknown|male": 0.01,
+        "unknown|other": 0.0,
+        "unknown|unknown": 0.008
+      },
+      "proportions_after": {
+        "0-17|female": 0.06,
+        "0-17|male": 0.068,
+        "0-17|other": 0.0,
+        "0-17|unknown": 0.0,
+        "18-44|female": 0.174,
+        "18-44|male": 0.162,
+        "18-44|other": 0.0,
+        "18-44|unknown": 0.004,
+        "45-64|female": 0.134,
+        "45-64|male": 0.158,
+        "45-64|other": 0.0,
+        "45-64|unknown": 0.002,
+        "65-79|female": 0.072,
+        "65-79|male": 0.094,
+        "65-79|other": 0.0,
+        "65-79|unknown": 0.0,
+        "80+|female": 0.02,
+        "80+|male": 0.018,
+        "80+|other": 0.0,
+        "80+|unknown": 0.0,
+        "unknown|female": 0.01,
+        "unknown|male": 0.01,
+        "unknown|other": 0.0,
+        "unknown|unknown": 0.014
+      },
+      "pool_proportions": {
+        "0-17|female": 0.05976666666666667,
+        "0-17|male": 0.06846666666666666,
+        "0-17|other": 0.0007,
+        "0-17|unknown": 0.0006,
+        "18-44|female": 0.17346666666666666,
+        "18-44|male": 0.16236666666666666,
+        "18-44|other": 0.0004333333333333333,
+        "18-44|unknown": 0.0037,
+        "45-64|female": 0.13283333333333333,
+        "45-64|male": 0.15743333333333334,
+        "45-64|other": 0.00046666666666666666,
+        "45-64|unknown": 0.0013666666666666666,
+        "65-79|female": 0.071,
+        "65-79|male": 0.09373333333333334,
+        "65-79|other": 0.00036666666666666667,
+        "65-79|unknown": 0.00016666666666666666,
+        "80+|female": 0.020266666666666665,
+        "80+|male": 0.0176,
+        "80+|other": 0.0002,
+        "80+|unknown": 0.0002,
+        "unknown|female": 0.010266666666666667,
+        "unknown|male": 0.010466666666666668,
+        "unknown|other": 0.0003,
+        "unknown|unknown": 0.013833333333333333
+      }
+    }
+  },
+  "label_distribution": {
+    "before": {
+      "1": 270,
+      "2": 117,
+      "3": 53,
+      "4": 36,
+      "5": 12,
+      "6": 7,
+      "7": 3,
+      "8": 1,
+      "9": 1
+    },
+    "after": {
+      "1": 271,
+      "2": 119,
+      "3": 51,
+      "4": 34,
+      "5": 13,
+      "6": 7,
+      "7": 3,
+      "8": 1,
+      "9": 1
+    }
+  },
+  "weak_label_attrition": {
+    "total_dropped_before": 1540,
+    "total_dropped_after": 1552
+  }
+}

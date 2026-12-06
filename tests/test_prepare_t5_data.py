@@ -1,16 +1,21 @@
 import json
 
+import pytest
+
 from lablens import prepare_t5_data
 from lablens.extract_rules import LexiconEntry
 from lablens.grounding import GroundingStats
 from lablens.prepare_t5_data import (
     MergeStats,
+    SelectionStats,
     _fix_literal_newlines,
     _project_for_target,
     _write_jsonl,
+    allocate_quotas,
     build_target_medications,
     ground_target_medications,
     merge_medications,
+    write_sample_manifest,
 )
 from lablens.schema import Medication
 from lablens.t5_format import linearize_medications
@@ -442,3 +447,105 @@ def test_fix_literal_newlines_leaves_real_newlines_alone():
     text = "Lisinopril 10mg daily.\nMetformin 500mg BID"
 
     assert _fix_literal_newlines(text) == text
+
+
+# --- allocate_quotas (stratified sampling for bias mitigation) ---
+
+
+def test_allocate_quotas_proportional_matches_pool_shares():
+    quotas = allocate_quotas({"a": 75, "b": 25}, 100, "proportional")
+
+    assert quotas == {"a": 75, "b": 25}
+
+
+def test_allocate_quotas_balanced_spreads_evenly_regardless_of_pool_shares():
+    quotas = allocate_quotas({"a": 900, "b": 50, "c": 50}, 90, "balanced")
+
+    assert quotas == {"a": 30, "b": 30, "c": 30}
+
+
+def test_allocate_quotas_always_sums_to_n_despite_rounding():
+    # Three strata into 100 cannot divide evenly; largest-remainder must still total 100.
+    quotas = allocate_quotas({"a": 1, "b": 1, "c": 1}, 100, "balanced")
+
+    assert sum(quotas.values()) == 100
+    assert sorted(quotas.values()) == [33, 33, 34]
+
+
+def test_allocate_quotas_proportional_sums_to_n_for_awkward_shares():
+    quotas = allocate_quotas(
+        {"a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1, "g": 1}, 500, "proportional"
+    )
+
+    assert sum(quotas.values()) == 500
+
+
+def test_allocate_quotas_is_deterministic_across_calls():
+    pool = {"x": 7, "y": 7, "z": 1}
+    assert allocate_quotas(pool, 10, "proportional") == allocate_quotas(pool, 10, "proportional")
+
+
+def test_allocate_quotas_keeps_unknown_as_a_quota_bearing_stratum():
+    quotas = allocate_quotas({"18-44|female": 50, "unknown|unknown": 50}, 10, "proportional")
+
+    assert quotas["unknown|unknown"] == 5
+
+
+def test_allocate_quotas_ignores_strata_with_no_pool_members():
+    quotas = allocate_quotas({"a": 10, "b": 0}, 10, "proportional")
+
+    assert "b" not in quotas
+    assert quotas == {"a": 10}
+
+
+def test_allocate_quotas_handles_degenerate_inputs():
+    assert allocate_quotas({}, 10, "balanced") == {}
+    assert allocate_quotas({"a": 5}, 0, "balanced") == {}
+
+
+def test_allocate_quotas_rejects_an_unknown_strategy():
+    with pytest.raises(ValueError, match="unknown sampling strategy"):
+        allocate_quotas({"a": 1}, 10, "nonsense")
+
+
+# --- SelectionStats / sample manifest ---
+
+
+def test_selection_stats_records_drops_per_stratum():
+    selection = SelectionStats()
+    selection.record_drop("18-44|male")
+    selection.record_drop("18-44|male")
+    selection.record_drop("80+|female")
+
+    assert selection.dropped_no_medications == {"18-44|male": 2, "80+|female": 1}
+
+
+def test_write_sample_manifest_round_trips_without_note_text(tmp_path):
+    selection = SelectionStats(visited=10)
+    selection.selected.append({"idx": 4, "age_group": "45-64", "sex": "female", "n_medications": 3})
+    selection.record_drop("45-64|male")
+    path = tmp_path / "sample_manifest.json"
+
+    write_sample_manifest(path, selection, strategy="proportional", seed=42, n_requested=1)
+
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    assert manifest["strategy"] == "proportional"
+    assert manifest["selected"] == [
+        {"idx": 4, "age_group": "45-64", "sex": "female", "n_medications": 3}
+    ]
+    assert manifest["dropped_no_medications"] == {"45-64|male": 1}
+    assert set(manifest["selected"][0]) == {"idx", "age_group", "sex", "n_medications"}
+
+
+def test_write_sample_manifest_uses_lf_only(tmp_path):
+    path = tmp_path / "sample_manifest.json"
+    write_sample_manifest(path, SelectionStats(), strategy="random", seed=1, n_requested=0)
+
+    assert b"\r\n" not in path.read_bytes()
+
+
+def test_default_strategy_is_random_so_existing_output_is_unchanged():
+    # The DVC-tracked train/val.jsonl must not move unless someone opts in explicitly.
+    parser_default = prepare_t5_data.RANDOM
+    assert parser_default == "random"
+    assert prepare_t5_data.SAMPLING_STRATEGIES[0] == "random"

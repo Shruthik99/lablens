@@ -20,6 +20,10 @@ dev = [
     "pre-commit>=3.7",
     "dvc>=3.0",
     "great_expectations>=1.25,<2.0",
+    # Imported by src/lablens/bias_eval.py and tests/test_bias_eval.py. In `dev` (not only in
+    # the `bias` extra below) because CI runs `make setup` = ".[dev,api]", and the MetricFrame
+    # path must actually be exercised there rather than silently skipped.
+    "fairlearn>=0.12",
 ]
 
 notebooks = [
@@ -48,6 +52,12 @@ train = [
     "torch>=2.2",
     "sentencepiece>=0.2",
     "accelerate>=1.1.0",
+]
+
+bias = [
+    "fairlearn>=0.12",
+    "datasets>=2.19",
+    "pyyaml>=6.0",
 ]
 
 pipeline = [

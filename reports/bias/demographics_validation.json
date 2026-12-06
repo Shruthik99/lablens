@@ -1,0 +1,77 @@
+{
+  "source": {
+    "dataset": "AGBonnet/augmented-clinical-notes",
+    "revision": "c1cb55e3fb2a08bef749c0de59500ef97ca582b6",
+    "provenance": "GPT-4-written structured summaries; approximate, not chart data"
+  },
+  "pool": {
+    "total_notes": 30000,
+    "held_out_skipped": 0,
+    "eligible": 30000
+  },
+  "held_out_exclusion": {
+    "reserved_indexes": 25,
+    "actually_excluded": 0,
+    "effective": false,
+    "note": "prepare_t5_data, ade_data and audit_weak_labels all test `row['idx'] in HELD_OUT_NOTE_INDEXES`, but the dataset's idx column is a string from a different id space while these are int row positions (notebooks/02_pilot_labeling.ipynb selected them positionally via ds[i]). When actually_excluded is 0 the reserved evaluation notes are not being held out of training anywhere in the pipeline."
+  },
+  "fields": {
+    "age": {
+      "missing": 416,
+      "unparseable": 630,
+      "missing_rate": 0.013866666666666666,
+      "unparseable_rate": 0.021
+    },
+    "sex": {
+      "missing": 596,
+      "unrecognized": 74,
+      "missing_rate": 0.019866666666666668,
+      "unrecognized_rate": 0.0024666666666666665
+    }
+  },
+  "age_group_counts": {
+    "0-17": 3886,
+    "18-44": 10199,
+    "45-64": 8763,
+    "65-79": 4958,
+    "80+": 1148,
+    "unknown": 1046
+  },
+  "sex_counts": {
+    "female": 14028,
+    "male": 15302,
+    "other": 74,
+    "unknown": 596
+  },
+  "strata_counts": {
+    "0-17|female": 1793,
+    "0-17|male": 2054,
+    "0-17|other": 21,
+    "0-17|unknown": 18,
+    "18-44|female": 5204,
+    "18-44|male": 4871,
+    "18-44|other": 13,
+    "18-44|unknown": 111,
+    "45-64|female": 3985,
+    "45-64|male": 4723,
+    "45-64|other": 14,
+    "45-64|unknown": 41,
+    "65-79|female": 2130,
+    "65-79|male": 2812,
+    "65-79|other": 11,
+    "65-79|unknown": 5,
+    "80+|female": 608,
+    "80+|male": 528,
+    "80+|other": 6,
+    "80+|unknown": 6,
+    "unknown|female": 308,
+    "unknown|male": 314,
+    "unknown|other": 9,
+    "unknown|unknown": 415
+  },
+  "unknown_rate": {
+    "age_group": 0.034866666666666664,
+    "sex": 0.019866666666666668
+  },
+  "imputation": "none; unknown is an explicit category"
+}
