@@ -3,16 +3,9 @@
 Pulls notes and GPT-generated structured summaries from AGBonnet/augmented-clinical-notes,
 turning each summary's "treatments" entries into a linearized target (see t5_format.py)
 the model should learn to produce from the (truncated) note text. Notes whose index is in
-HELD_OUT_NOTE_INDEXES are meant to be skipped, since they're reserved for evaluation.
-
-KNOWN DEFECT (2026-12-06, not fixed here): that skip never fires. HELD_OUT_NOTE_INDEXES holds
-int row POSITIONS (notebooks/02_pilot_labeling.ipynb selected them with ds[i]), but this
-module tests them against row["idx"], a STRING from a different id space -- so the comparison
-is always False and the reserved evaluation notes are NOT excluded from training. The same
-predicate is used by ade_data.py and audit_weak_labels.py. Fixing it rewrites DVC-tracked
-training data and invalidates the trained model and every evaluation run, so it needs its own
-decision; see docs/bias.md. lablens.bias_demographics reports it as
-held_out_exclusion.effective and warns when it matches nothing.
+HELD_OUT_NOTE_INDEXES are skipped, since they're reserved for evaluation -- enforced via
+lablens.splits.resolve_held_out_ids, which resolves those row positions to this dataset's
+string `idx` ids before the stream is shuffled (see that function's docstring for why).
 
 The weak label combines two sources over the same truncated note text: GPT-4's
 "treatments" (source A, mapped/grounded below) and lablens.extract_rules.extract in its
@@ -36,7 +29,7 @@ from typing import Any
 from lablens import extract_rules
 from lablens.grounding import GroundingStats, ground_value, is_drug_grounded, normalize
 from lablens.schema import Medication
-from lablens.splits import HELD_OUT_NOTE_INDEXES
+from lablens.splits import resolve_held_out_ids
 from lablens.t5_format import linearize_medications, parse_medications
 
 _FLAN_T5_TOKENIZER = "google/flan-t5-base"
@@ -429,6 +422,7 @@ def _iter_examples(
 
     tokenizer = AutoTokenizer.from_pretrained(_FLAN_T5_TOKENIZER)
     dataset = load_dataset(NOTES_DATASET, split="train", revision=notes_revision)
+    held_out_ids = resolve_held_out_ids(dataset)
     dataset = dataset.shuffle(seed=seed)
 
     remaining = dict(quotas) if quotas else None
@@ -473,7 +467,7 @@ def _iter_examples(
         return len(examples) >= n
 
     for row in dataset:
-        if row["idx"] in HELD_OUT_NOTE_INDEXES:
+        if row["idx"] in held_out_ids:
             continue
 
         raw = parse_demographics(row["summary"])

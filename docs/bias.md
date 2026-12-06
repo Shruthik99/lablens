@@ -15,10 +15,10 @@ project, and none can be produced from the data available.
 
 ## Demographic metadata (training pool)
 
-`make bias-demographics` -> `reports/bias/demographics_validation.json`. 30,000 notes — all of
-them, because the held-out exclusion matches nothing (see the defect section below; the pool
-should be 29,975). The scan uses the same predicate `prepare_t5_data` uses, so it describes
-the pool sampling actually draws from rather than an idealized one.
+`make bias-demographics` -> `reports/bias/demographics_validation.json`. 29,975 eligible notes
+(30,000 total minus the 25 reserved held-out notes, correctly excluded — see "Defect fixed:
+the held-out exclusion" below). The scan uses the same predicate `prepare_t5_data` uses, so it
+describes the pool sampling actually draws from rather than an idealized one.
 
 - Age: 416 missing (1.4%), 630 present but unparseable (2.1%).
 - Sex: 596 missing (2.0%), 74 present but unrecognized (0.2%).
@@ -65,7 +65,7 @@ eligible pool, using total variation distance (0 = identical to the pool, 1 = di
 | Dimension | TVD, random sampling |
 |---|---|
 | age_group | 0.0347 |
-| sex | 0.0219 |
+| sex | 0.0200 |
 | age_group x sex | 0.0644 |
 
 A plain random sample of 500 is already close to the pool. The skew that exists is small, and
@@ -78,9 +78,9 @@ drop is not uniform:
 
 | Age group | drop rate | | Sex | drop rate |
 |---|---|---|---|---|
-| 0-17 | 0.823 | | female | 0.749 |
-| 18-44 | 0.746 | | male | 0.753 |
-| 45-64 | 0.745 | | unknown | 0.868 |
+| 0-17 | 0.823 | | female | 0.748 |
+| 18-44 | 0.748 | | male | 0.754 |
+| 45-64 | 0.744 | | unknown | 0.868 |
 | 65-79 | 0.721 | | other | 1.000 (5 notes) |
 | 80+ | 0.776 | | | |
 
@@ -103,11 +103,11 @@ overwriting `data/t5`) and writes `reports/bias/mitigation.json`:
 | Dimension | random | proportional | change |
 |---|---|---|---|
 | age_group | 0.0347 | 0.0027 | -0.0320 |
-| sex | 0.0219 | 0.0025 | -0.0194 |
-| age_group x sex | 0.0644 | 0.0053 | -0.0591 |
+| sex | 0.0200 | 0.0025 | -0.0175 |
+| age_group x sex | 0.0644 | 0.0052 | -0.0591 |
 
 Representation improves roughly 12x, and the label distribution barely moves (mean medications
-per example 1.894 -> 1.886; 947 -> 943 total). So stratification is close to free here — but
+per example 1.896 -> 1.886; 948 -> 943 total). So stratification is close to free here — but
 it is fixing a small problem, and should be read as *guaranteeing* representation rather than
 repairing a serious skew.
 
@@ -217,31 +217,58 @@ brand->generic link is a cause of it, versus T5 simply generating the wrong or n
 brand-name mentions, is not established. **Not fixed here**: changing `drugs_match` changes
 frozen-set scores.
 
-## Defect found: the held-out exclusion never excluded anything
+## Defect fixed: the held-out exclusion never excluded anything
 
 `HELD_OUT_NOTE_INDEXES` (`src/lablens/splits.py`) is 25 int **row positions** — the pilot
-labeling notebook picked them with `random.sample(range(len(ds)), ...)` and `ds[i]`. Every
-consumer tests `row["idx"] in HELD_OUT_NOTE_INDEXES`, but the dataset's `idx` column is a
-**string** from a different id space (values like `'155216'`). The test is therefore always
-`False`:
+labeling notebook picked them with `random.sample(range(len(ds)), ...)` and `ds[i]` on the
+*unshuffled* dataset. Every consumer tested `row["idx"] in HELD_OUT_NOTE_INDEXES`, but the
+dataset's `idx` column is a **string** from a different id space (values like `'155216'`). The
+test was therefore always `False`, in `src/lablens/prepare_t5_data.py` (the reserved evaluation
+notes were not held out of the Flan-T5 weak-label training data), `src/lablens/ade_data.py`
+(the same predicate guarded the leakage check), and `src/lablens/audit_weak_labels.py` (same).
 
-- `src/lablens/prepare_t5_data.py` — the reserved evaluation notes are not held out of the
-  Flan-T5 weak-label training data.
-- `src/lablens/ade_data.py` — the same predicate guards the leakage check.
-- `src/lablens/audit_weak_labels.py` — same.
-
-`reports/bias/demographics_validation.json` records this as
-`held_out_exclusion.effective: false`, and the pool scan logs a warning rather than reporting
-a clean zero.
-
-Measured impact: 1 of the 25 held-out notes (idx `98602`) is in the current `train.jsonl`
-(1/450 examples), 0 in `val.jsonl`. No reported evaluation result uses those notes —
+Before the fix: `reports/bias/demographics_validation.json` recorded this as
+`held_out_exclusion.effective: false`, and the pool scan logged a warning rather than reporting
+a clean zero. Measured impact: 1 of the 25 held-out notes (idx `98602`) was in `train.jsonl`
+(1/450 examples), 0 in `val.jsonl`. No reported evaluation result used those notes —
 `mini_eval`/`mini_eval_negatives`/`mini_eval_coverage` have zero overlap with them, and the
-ADE and glaucoma evaluations draw from entirely different corpora. The leak is latent, not yet
+ADE and glaucoma evaluations draw from entirely different corpora. The leak was latent, not
 realized: the 25 notes are reserved to become a pilot gold-labeling set
 (`data/labeling/pilot_tasks.json` matches all 25 by hash), but `data/gold/` doesn't exist and
-nothing reads `pilot_tasks.json` yet, so no evaluation has run on them. Fixing the exclusion is
-a separate PR: it changes DVC-tracked training data and needs its own retraining/re-eval pass.
+nothing reads `pilot_tasks.json` yet, so no evaluation had run on them.
+
+**The fix**: `lablens.splits.resolve_held_out_ids(dataset)` resolves the 25 row positions to
+this dataset's string `idx` ids *before* the stream is shuffled — a position is only
+meaningful against the original, unshuffled load order (`dataset[i]` is a stable,
+position-keyed lookup), but the resolved id strings travel with their row through a shuffle.
+Every consumer now calls it right after `load_dataset(...)` and filters with
+`row["idx"] in held_out_ids` instead of comparing to `HELD_OUT_NOTE_INDEXES` directly. The
+pool scan's warning (`_warn_if_held_out_exclusion_is_incomplete`) now fires on any shortfall,
+not just a total-zero match, so a future regression (e.g. a pinned dataset revision bump that
+shifts row order) is still caught.
+
+After the fix (`data/t5` rebuilt via `make pipeline`, `reports/bias/demographics_validation.json`
+and `reports/bias/representation.json` regenerated):
+
+- `held_out_exclusion`: `reserved_indexes: 25`, `actually_excluded: 25`, `effective: true`.
+- Pool: `eligible` is now actually `29,975` (`total_notes: 30000`, `held_out_skipped: 25`).
+- `data/t5/sample_manifest.json`'s 500 selected note indexes have **zero** overlap with the 25
+  resolved held-out ids (checked directly, not inferred).
+- `data/t5/train.jsonl`: comparing per-line sha256 hashes against the pre-fix file (never the
+  raw text) shows exactly 1 unique example removed — the previously-leaking idx-`98602`
+  example — and 0 new unique examples introduced; both files still hold 450/50 lines each.
+  New whole-file hash: `train.jsonl`
+  `12c16ca1336bd916e4760e024c6587027ab83be0a9df6098988345e1b6d6be59` (was
+  `019faba4f63bb895c71526c26168f67f204503e0a0a1a649ca956c4dbe9e85fd`).
+- `data/t5/val.jsonl` is **byte-identical** before and after
+  (`296e3b20413ff634b05b8c5f007aaa4355248efad1bc5dc04aead0334680bd39`), confirming the leak was
+  only ever in `train.jsonl`, as the pre-fix measurement said.
+- `make data-quality` reported 0 violations (including drift) against the existing baseline —
+  the change was too small to cross the documented drift tolerances, so no baseline update was
+  needed for this change.
+
+Not retrained: `models/flan-t5` was trained on the pre-fix data version (see README for its
+recorded data hash). Retraining on the corrected data is a separate, not-yet-done step.
 
 ## Limitations
 
