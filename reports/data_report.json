@@ -1,10 +1,10 @@
 {
   "t5": {
     "total_examples": 500,
-    "total_unique_medications": 947,
-    "share_with_strength": 0.5100316789862724,
-    "share_with_route": 0.0908130939809926,
-    "share_with_frequency": 0.33368532206969376
+    "total_unique_medications": 948,
+    "share_with_strength": 0.510548523206751,
+    "share_with_route": 0.09177215189873418,
+    "share_with_frequency": 0.33438818565400846
   },
   "ade_split": {
     "dev_size": 854,

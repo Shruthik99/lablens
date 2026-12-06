@@ -29,7 +29,13 @@ record is read, never from predictions, and the evaluation sets carry no demogra
 training-pool demographics are never joined to evaluation results. `prepare_t5_data` gained an
 opt-in stratified sampler (`bias.sampling.strategy`, default `random`, which is byte-identical
 to the previous behaviour). See [docs/bias.md](docs/bias.md) for results, limitations, and the
-held-out-exclusion defect it turned up.
+held-out-exclusion defect it turned up and its fix.
+
+`models/flan-t5` was trained on the data version from **before** that held-out-exclusion fix
+(`data/t5/train.jsonl` sha256 `019faba4f63bb895c71526c26168f67f204503e0a0a1a649ca956c4dbe9e85fd`,
+`val.jsonl` sha256 `296e3b20413ff634b05b8c5f007aaa4355248efad1bc5dc04aead0334680bd39` — recorded
+in `models/flan-t5/run_info.json`). Retraining on the corrected data is a separate, not-yet-done
+step.
 
 ## Scope
 - Research prototype, not medical advice, not for clinical use. No regulatory claims are made.

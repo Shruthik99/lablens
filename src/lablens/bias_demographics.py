@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from lablens.prepare_t5_data import NOTES_DATASET, NOTES_REVISION, _loose_json
-from lablens.splits import HELD_OUT_NOTE_INDEXES
+from lablens.splits import HELD_OUT_NOTE_INDEXES, resolve_held_out_ids
 
 logger = logging.getLogger(__name__)
 
@@ -228,12 +228,12 @@ def scan_pool(
     from datasets import load_dataset
 
     dataset = load_dataset(NOTES_DATASET, split="train", revision=notes_revision or NOTES_REVISION)
+    held_out_ids = resolve_held_out_ids(dataset)
     stats = PoolStats()
     for row in dataset:
         # Deliberately the same predicate prepare_t5_data uses, so this describes the pool
-        # that sampling actually draws from rather than an idealized one. As of 2026-12-06
-        # that predicate matches nothing -- see _warn_if_held_out_exclusion_is_inert.
-        if row["idx"] in HELD_OUT_NOTE_INDEXES:
+        # that sampling actually draws from rather than an idealized one.
+        if row["idx"] in held_out_ids:
             stats.held_out_skipped += 1
             continue
         stats.total_notes += 1
@@ -241,26 +241,26 @@ def scan_pool(
         if limit is not None and stats.total_notes >= limit:
             break
     stats.total_notes += stats.held_out_skipped
-    _warn_if_held_out_exclusion_is_inert(stats)
+    _warn_if_held_out_exclusion_is_incomplete(stats)
     return stats
 
 
-def _warn_if_held_out_exclusion_is_inert(stats: PoolStats) -> None:
-    """Shout if the held-out filter excluded nothing, instead of reporting a clean zero.
+def _warn_if_held_out_exclusion_is_incomplete(stats: PoolStats) -> None:
+    """Shout if the held-out filter didn't exclude all of it, instead of silently under-counting.
 
-    A silent 0 here is indistinguishable from "there was nothing to exclude", and the
-    difference matters: these indexes are the pilot gold-labeling notes reserved for
-    evaluation. See the held_out_exclusion block in build_validation_report for the detail.
+    These indexes are the pilot gold-labeling notes reserved for evaluation
+    (lablens.splits.resolve_held_out_ids resolves them to this dataset's string `idx` ids
+    before any shuffle); a shortfall here -- not just a clean zero -- means some reserved
+    evaluation note is leaking into training, e.g. because the pinned dataset revision
+    changed and row positions no longer point at the same notes. See the
+    held_out_exclusion block in build_validation_report for the detail.
     """
-    if HELD_OUT_NOTE_INDEXES and stats.held_out_skipped == 0:
+    if stats.held_out_skipped != len(HELD_OUT_NOTE_INDEXES):
         logger.warning(
-            "held-out exclusion matched 0 of %d reserved note indexes: the dataset's `idx` "
-            "column is a string of a different id space, while HELD_OUT_NOTE_INDEXES holds "
-            "int row POSITIONS (notebooks/02_pilot_labeling.ipynb selected them with "
-            "ds[i]). The same predicate is used by prepare_t5_data, ade_data and "
-            "audit_weak_labels, so reserved evaluation notes are not being excluded "
-            "anywhere. Reported as held_out_exclusion.effective=false; not fixed here, "
-            "because changing it rewrites DVC-tracked training data.",
+            "held-out exclusion matched %d of %d reserved note indexes (expected all of "
+            "them): some reserved evaluation notes may not be excluded from training. "
+            "Reported as held_out_exclusion.effective=false.",
+            stats.held_out_skipped,
             len(HELD_OUT_NOTE_INDEXES),
         )
 
@@ -290,14 +290,16 @@ def build_validation_report(stats: PoolStats, notes_revision: str) -> dict[str, 
         "held_out_exclusion": {
             "reserved_indexes": len(HELD_OUT_NOTE_INDEXES),
             "actually_excluded": stats.held_out_skipped,
-            "effective": stats.held_out_skipped > 0,
+            "effective": stats.held_out_skipped == len(HELD_OUT_NOTE_INDEXES),
             "note": (
-                "prepare_t5_data, ade_data and audit_weak_labels all test "
-                "`row['idx'] in HELD_OUT_NOTE_INDEXES`, but the dataset's idx column is a "
-                "string from a different id space while these are int row positions "
-                "(notebooks/02_pilot_labeling.ipynb selected them positionally via ds[i]). "
-                "When actually_excluded is 0 the reserved evaluation notes are not being "
-                "held out of training anywhere in the pipeline."
+                "HELD_OUT_NOTE_INDEXES holds int row positions in the dataset's original, "
+                "unshuffled load order (notebooks/02_pilot_labeling.ipynb selected them "
+                "positionally via ds[i]). prepare_t5_data, ade_data, audit_weak_labels and "
+                "this scan all resolve those positions to the dataset's string idx ids via "
+                "lablens.splits.resolve_held_out_ids before any shuffle, then filter on "
+                "`row['idx'] in <those ids>`. When actually_excluded is below "
+                "reserved_indexes, some reserved evaluation notes are not being held out of "
+                "training somewhere in the pipeline."
             ),
         },
         "fields": {
@@ -456,9 +458,10 @@ def _load_pool_rows(notes_revision: str, limit: int | None = None) -> list[dict[
     from datasets import load_dataset
 
     dataset = load_dataset(NOTES_DATASET, split="train", revision=notes_revision)
+    held_out_ids = resolve_held_out_ids(dataset)
     rows = []
     for row in dataset:
-        if row["idx"] in HELD_OUT_NOTE_INDEXES:
+        if row["idx"] in held_out_ids:
             continue
         rows.append({"idx": row["idx"], "note": row["note"], "summary": row["summary"]})
         if limit is not None and len(rows) >= limit:

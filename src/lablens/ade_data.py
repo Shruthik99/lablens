@@ -25,7 +25,7 @@ from typing import Any
 
 from lablens.grounding import normalize
 from lablens.prepare_t5_data import _fix_literal_newlines
-from lablens.splits import HELD_OUT_NOTE_INDEXES
+from lablens.splits import resolve_held_out_ids
 
 ADE_DATASET = "ade-benchmark-corpus/ade_corpus_v2"
 ADE_RELATION_CONFIG = "Ade_corpus_v2_drug_ade_relation"
@@ -185,12 +185,13 @@ def _training_sentences(n: int, seed: int, revision: str | None = None) -> list[
     from datasets import load_dataset
 
     dataset = load_dataset(NOTES_DATASET, split="train", revision=revision)
+    held_out_ids = resolve_held_out_ids(dataset)
     dataset = dataset.shuffle(seed=seed)
 
     sentences: list[str] = []
     n_examples = 0
     for row in dataset:
-        if row["idx"] in HELD_OUT_NOTE_INDEXES:
+        if row["idx"] in held_out_ids:
             continue
         note_text = _fix_literal_newlines(row["note"])
         sentences.extend(split_into_sentences(note_text))

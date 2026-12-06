@@ -27,7 +27,7 @@ from lablens.prepare_t5_data import (
     ground_target_medications,
     merge_medications,
 )
-from lablens.splits import HELD_OUT_NOTE_INDEXES
+from lablens.splits import resolve_held_out_ids
 
 
 def _collect_rules_only(n: int, seed: int) -> list[dict[str, object]]:
@@ -38,13 +38,14 @@ def _collect_rules_only(n: int, seed: int) -> list[dict[str, object]]:
 
     tokenizer = AutoTokenizer.from_pretrained(_FLAN_T5_TOKENIZER)
     dataset = load_dataset("AGBonnet/augmented-clinical-notes", split="train")
+    held_out_ids = resolve_held_out_ids(dataset)
     dataset = dataset.shuffle(seed=seed)
 
     rules_only: list[dict[str, object]] = []
     n_examples = 0
 
     for row in dataset:
-        if row["idx"] in HELD_OUT_NOTE_INDEXES:
+        if row["idx"] in held_out_ids:
             continue
 
         gpt_meds = build_target_medications(row["summary"])

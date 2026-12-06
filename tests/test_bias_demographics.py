@@ -14,7 +14,7 @@ from lablens.bias_demographics import (
     SEX_CHECK_HEADER,
     UNKNOWN,
     PoolStats,
-    _warn_if_held_out_exclusion_is_inert,
+    _warn_if_held_out_exclusion_is_incomplete,
     age_group,
     build_audit_rows,
     build_parser,
@@ -30,6 +30,7 @@ from lablens.bias_demographics import (
     write_audit_file,
     write_json_report,
 )
+from lablens.splits import HELD_OUT_NOTE_INDEXES
 
 
 def make_summary(age=None, sex=None, as_string=False):
@@ -212,7 +213,7 @@ def test_validation_report_has_counts_rates_and_no_free_text():
     assert report["imputation"] == "none; unknown is an explicit category"
 
 
-def test_validation_report_flags_an_inert_held_out_exclusion():
+def test_validation_report_flags_an_incomplete_held_out_exclusion():
     # A plain 0 would read as "nothing to exclude"; the report must distinguish that from
     # "the filter is broken and excluded nothing".
     stats = PoolStats()
@@ -229,27 +230,36 @@ def test_validation_report_flags_an_inert_held_out_exclusion():
 def test_validation_report_marks_a_working_held_out_exclusion_effective():
     stats = PoolStats()
     stats.total_notes = 10
-    stats.held_out_skipped = 3
+    stats.held_out_skipped = len(HELD_OUT_NOTE_INDEXES)
 
     assert build_validation_report(stats, "rev")["held_out_exclusion"]["effective"] is True
 
 
-def test_warn_if_held_out_exclusion_is_inert_logs_once_when_nothing_matched(caplog):
+def test_validation_report_flags_a_partial_held_out_exclusion():
+    # Not just all-or-nothing: a shortfall below the full reserved count is also broken.
+    stats = PoolStats()
+    stats.total_notes = 10
+    stats.held_out_skipped = len(HELD_OUT_NOTE_INDEXES) - 1
+
+    assert build_validation_report(stats, "rev")["held_out_exclusion"]["effective"] is False
+
+
+def test_warn_if_held_out_exclusion_is_incomplete_logs_once_when_nothing_matched(caplog):
     stats = PoolStats()
     stats.held_out_skipped = 0
 
     with caplog.at_level(logging.WARNING, logger="lablens.bias_demographics"):
-        _warn_if_held_out_exclusion_is_inert(stats)
+        _warn_if_held_out_exclusion_is_incomplete(stats)
 
     assert "held-out exclusion matched 0" in caplog.text
 
 
-def test_warn_if_held_out_exclusion_is_inert_stays_quiet_when_it_worked(caplog):
+def test_warn_if_held_out_exclusion_is_incomplete_stays_quiet_when_it_worked(caplog):
     stats = PoolStats()
-    stats.held_out_skipped = 25
+    stats.held_out_skipped = len(HELD_OUT_NOTE_INDEXES)
 
     with caplog.at_level(logging.WARNING, logger="lablens.bias_demographics"):
-        _warn_if_held_out_exclusion_is_inert(stats)
+        _warn_if_held_out_exclusion_is_incomplete(stats)
 
     assert caplog.text == ""
 
