@@ -3,7 +3,16 @@
 Pulls notes and GPT-generated structured summaries from AGBonnet/augmented-clinical-notes,
 turning each summary's "treatments" entries into a linearized target (see t5_format.py)
 the model should learn to produce from the (truncated) note text. Notes whose index is in
-HELD_OUT_NOTE_INDEXES are always skipped, since they're reserved for evaluation.
+HELD_OUT_NOTE_INDEXES are meant to be skipped, since they're reserved for evaluation.
+
+KNOWN DEFECT (2026-12-06, not fixed here): that skip never fires. HELD_OUT_NOTE_INDEXES holds
+int row POSITIONS (notebooks/02_pilot_labeling.ipynb selected them with ds[i]), but this
+module tests them against row["idx"], a STRING from a different id space -- so the comparison
+is always False and the reserved evaluation notes are NOT excluded from training. The same
+predicate is used by ade_data.py and audit_weak_labels.py. Fixing it rewrites DVC-tracked
+training data and invalidates the trained model and every evaluation run, so it needs its own
+decision; see docs/bias.md. lablens.bias_demographics reports it as
+held_out_exclusion.effective and warns when it matches nothing.
 
 The weak label combines two sources over the same truncated note text: GPT-4's
 "treatments" (source A, mapped/grounded below) and lablens.extract_rules.extract in its
@@ -11,6 +20,7 @@ default lexicon mode (source B). See merge_medications for how they're combined.
 
 Runnable as: python -m lablens.prepare_t5_data [--n 500] [--seed 42] [--val-frac 0.1]
     [--max-input-tokens 768] [--notes-revision <sha>] [--out data/t5]
+    [--sampling-strategy random|proportional|balanced]
 """
 
 from __future__ import annotations
@@ -155,6 +165,62 @@ class MergeStats:
     # were dropped for lacking that support; it does not affect extract_rules.extract()
     # itself, only which rules-only medications become training labels.
     rules_only_dropped_no_context: int = 0
+
+
+# --- stratified sampling (bias mitigation) ---
+
+RANDOM = "random"
+PROPORTIONAL = "proportional"
+BALANCED = "balanced"
+SAMPLING_STRATEGIES = (RANDOM, PROPORTIONAL, BALANCED)
+
+
+@dataclass
+class SelectionStats:
+    """What the sampler saw and chose, for the representation and mitigation reports.
+
+    Holds coarse demographic labels and counts only -- never note text.
+    """
+
+    visited: int = 0
+    selected: list[dict[str, Any]] = field(default_factory=list)
+    dropped_no_medications: dict[str, int] = field(default_factory=dict)
+    skipped_quota_full: int = 0
+
+    def record_drop(self, stratum: str) -> None:
+        self.dropped_no_medications[stratum] = self.dropped_no_medications.get(stratum, 0) + 1
+
+
+def allocate_quotas(pool_counts: dict[str, int], n: int, strategy: str) -> dict[str, int]:
+    """Per-stratum target counts summing to exactly n.
+
+    proportional mirrors the pool's shares; balanced gives every stratum the same target.
+    Both use the largest-remainder method so the quotas sum to n exactly rather than drifting
+    by a few examples through independent rounding, and both break ties by stratum name so a
+    rerun allocates identically.
+
+    "unknown" strata are quota-bearing like any other: a note with no recorded age or sex is
+    part of the pool and gets represented, not imputed into a group it may not belong to.
+    """
+    strata = sorted(k for k, v in pool_counts.items() if v > 0)
+    if not strata or n <= 0:
+        return {}
+
+    if strategy == PROPORTIONAL:
+        total = sum(pool_counts[s] for s in strata)
+        exact = {s: n * pool_counts[s] / total for s in strata}
+    elif strategy == BALANCED:
+        exact = {s: n / len(strata) for s in strata}
+    else:
+        raise ValueError(f"unknown sampling strategy: {strategy}")
+
+    quotas = {s: int(exact[s]) for s in strata}
+    remainder = n - sum(quotas.values())
+    # Largest fractional part first; ties broken by name for determinism.
+    ranked = sorted(strata, key=lambda s: (-(exact[s] - int(exact[s])), s))
+    for stratum in ranked[:remainder]:
+        quotas[stratum] += 1
+    return quotas
 
 
 def _dedupe_rule_medications(rule_meds: list[Medication]) -> list[Medication]:
@@ -335,20 +401,42 @@ def _iter_examples(
     merge_stats: MergeStats | None = None,
     max_input_tokens: int = _MAX_INPUT_TOKENS,
     notes_revision: str | None = None,
+    quotas: dict[str, int] | None = None,
+    selection: SelectionStats | None = None,
 ) -> list[dict[str, str]]:
-    """Load the dataset, skip held-out notes, truncate, ground/merge, and collect n examples."""
+    """Load the dataset, skip held-out notes, truncate, ground/merge, and collect n examples.
+
+    With `quotas` (built by allocate_quotas from a pool scan) the shuffled stream is filtered
+    to per-stratum targets: a note whose stratum is already full is skipped *before* the
+    expensive tokenize/extract/merge work, so stratifying costs little beyond the pool scan.
+    Once every quota is met or the stream is exhausted, any shortfall is topped up from the
+    remaining notes in the same shuffled order, so the run still yields n examples rather
+    than silently returning fewer.
+
+    `quotas=None` (the default) reproduces the original behaviour exactly: take the first n
+    notes of the shuffled stream that yield a non-empty medication list.
+    """
     from datasets import load_dataset
     from transformers import AutoTokenizer
+
+    from lablens.bias_demographics import (
+        age_group,
+        normalize_sex,
+        parse_age,
+        parse_demographics,
+        stratum_key,
+    )
 
     tokenizer = AutoTokenizer.from_pretrained(_FLAN_T5_TOKENIZER)
     dataset = load_dataset(NOTES_DATASET, split="train", revision=notes_revision)
     dataset = dataset.shuffle(seed=seed)
 
-    examples = []
-    for row in dataset:
-        if row["idx"] in HELD_OUT_NOTE_INDEXES:
-            continue
+    remaining = dict(quotas) if quotas else None
+    deferred: list[Any] = []
+    examples: list[dict[str, str]] = []
 
+    def consider(row: Any, stratum: str) -> bool:
+        """Process one note; True once n examples are collected."""
         gpt_meds = build_target_medications(row["summary"])
 
         note_text = _fix_literal_newlines(row["note"])
@@ -364,11 +452,52 @@ def _iter_examples(
 
         medications = merge_medications(gpt_meds, rule_meds, merge_stats)
         if not medications:
-            continue
+            if selection is not None:
+                selection.record_drop(stratum)
+            return False
 
         target = linearize_medications(_project_for_target(medications))
         examples.append({"input": input_text, "target": target})
-        if len(examples) >= n:
+        if selection is not None:
+            group, sex = stratum.split("|", 1)
+            selection.selected.append(
+                {
+                    "idx": row["idx"],
+                    "age_group": group,
+                    "sex": sex,
+                    "n_medications": len(medications),
+                }
+            )
+        if remaining is not None:
+            remaining[stratum] = remaining.get(stratum, 0) - 1
+        return len(examples) >= n
+
+    for row in dataset:
+        if row["idx"] in HELD_OUT_NOTE_INDEXES:
+            continue
+
+        raw = parse_demographics(row["summary"])
+        stratum = stratum_key(age_group(parse_age(raw["age_raw"])), normalize_sex(raw["sex_raw"]))
+        if selection is not None:
+            selection.visited += 1
+
+        if remaining is not None and remaining.get(stratum, 0) <= 0:
+            # Quota already met: hold the note back for the top-up pass instead of paying
+            # for extraction now, and never drop it outright.
+            deferred.append(row)
+            if selection is not None:
+                selection.skipped_quota_full += 1
+            continue
+
+        if consider(row, stratum):
+            return examples
+
+    # Top-up: quotas were unreachable for some strata (too few eligible notes, or rounding),
+    # so fill the shortfall from the notes held back, still in shuffled order.
+    for row in deferred:
+        raw = parse_demographics(row["summary"])
+        stratum = stratum_key(age_group(parse_age(raw["age_raw"])), normalize_sex(raw["sex_raw"]))
+        if consider(row, stratum):
             break
     return examples
 
@@ -420,6 +549,35 @@ def _write_jsonl(path: Path, examples: list[dict[str, str]]) -> None:
         f.writelines(json.dumps(example) + "\n" for example in examples)
 
 
+def write_sample_manifest(
+    path: Path,
+    selection: SelectionStats,
+    *,
+    strategy: str,
+    seed: int,
+    n_requested: int,
+) -> None:
+    """Record which notes were selected and with what coarse demographics.
+
+    Written next to train/val.jsonl so lablens.bias_representation can compare the sample
+    against the pool without re-running this (expensive) selection. Holds note indexes,
+    age-group/sex labels and medication counts -- never note text or medication names.
+    """
+    manifest = {
+        "strategy": strategy,
+        "seed": seed,
+        "n_requested": n_requested,
+        "visited": selection.visited,
+        "skipped_quota_full": selection.skipped_quota_full,
+        "selected": selection.selected,
+        "dropped_no_medications": dict(sorted(selection.dropped_no_medications.items())),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(manifest, f, indent=2)
+        f.write("\n")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Prepare weak-label train/val data for fine-tuning Flan-T5."
@@ -446,10 +604,30 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--out", default="data/t5", help="Output directory for train.jsonl/val.jsonl."
     )
+    parser.add_argument(
+        "--sampling-strategy",
+        choices=SAMPLING_STRATEGIES,
+        default=RANDOM,
+        help=(
+            "How notes are selected from the eligible pool. 'random' (default) is the "
+            "original behaviour. 'proportional' matches the pool's age-group/sex shares; "
+            "'balanced' targets equal counts per stratum."
+        ),
+    )
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
+
+    quotas = None
+    if args.sampling_strategy != RANDOM:
+        from lablens.bias_demographics import scan_pool
+
+        print(f"Scanning the pool for {args.sampling_strategy} sampling...")
+        pool = scan_pool(notes_revision=args.notes_revision)
+        quotas = allocate_quotas(pool.strata_counts, args.n, args.sampling_strategy)
+        print(f"Allocated quotas across {len(quotas)} strata (target {args.n}).")
 
     stats = GroundingStats()
     merge_stats = MergeStats()
+    selection = SelectionStats()
     examples = _iter_examples(
         args.n,
         args.seed,
@@ -457,6 +635,8 @@ def main(argv: list[str] | None = None) -> None:
         merge_stats,
         max_input_tokens=args.max_input_tokens,
         notes_revision=args.notes_revision,
+        quotas=quotas,
+        selection=selection,
     )
     _report(examples, stats, merge_stats)
 
@@ -467,6 +647,13 @@ def main(argv: list[str] | None = None) -> None:
     out_dir = Path(args.out)
     _write_jsonl(out_dir / "train.jsonl", train_examples)
     _write_jsonl(out_dir / "val.jsonl", val_examples)
+    write_sample_manifest(
+        out_dir / "sample_manifest.json",
+        selection,
+        strategy=args.sampling_strategy,
+        seed=args.seed,
+        n_requested=args.n,
+    )
     print(f"Wrote {len(train_examples)} train / {len(val_examples)} val examples to {out_dir}")
 
 

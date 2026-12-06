@@ -1,4 +1,4 @@
-.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test data-quality data-quality-baseline
+.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation
 
 setup:
 	python -m pip install --upgrade pip
@@ -134,6 +134,48 @@ airflow-down:
 
 alert-test:
 	docker compose -f airflow/docker-compose.yml exec airflow-scheduler python -m lablens.alerts
+
+# --- bias, representation and subgroup robustness ---
+
+# Scans the pinned note dataset and reports age/sex missing-rates. Counts only.
+bias-demographics:
+	python -m lablens.bias_demographics validate
+
+# Writes a local CSV of sampled notes for you to check age/sex by hand (git-ignored,
+# never printed), then reports agreement counts only -- same two-step contract as
+# glaucoma-audit.
+bias-audit:
+	python -m lablens.bias_demographics audit-write
+
+bias-audit-summarize:
+	python -m lablens.bias_demographics audit-summarize
+
+bias-audit-track:
+	python -m lablens.bias_demographics audit-summarize --track
+
+# Compares the training sample against the eligible pool. Needs the sample manifest that
+# prepare_t5_data writes, so run `make pipeline` (or `dvc repro prepare_t5`) first.
+bias-representation:
+	python -m lablens.bias_representation
+
+# Re-reads saved ade_eval/glaucoma_eval run records and re-scores them per slice. Runs no
+# extractor, so it cannot tune anything on a frozen evaluation set.
+bias-slices:
+	python -m lablens.bias_eval
+
+bias-slices-track:
+	python -m lablens.bias_eval --track
+
+# Builds a stratified sample into a scratch directory and compares its representation with
+# the committed random one. Deliberately writes to data/t5-stratified, NOT data/t5, so the
+# DVC-tracked training data is never overwritten by an experiment.
+bias-mitigation:
+	python -m lablens.prepare_t5_data --out data/t5-stratified \
+		--sampling-strategy proportional --n $(or $(N),500)
+	python -m lablens.bias_representation \
+		--compare-manifest data/t5-stratified/sample_manifest.json
+
+bias: bias-demographics bias-representation bias-slices
 
 data-quality:
 	python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade \

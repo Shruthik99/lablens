@@ -13,6 +13,42 @@ glaucoma:
   expected_annotations_blob_sha1: b25b418be604145bdb6833fece0c9eb28f0eee08
   note_match_min_chars: 15
 
+bias:
+  # Sampling strategy for prepare_t5_data. "random" is the original behaviour and the
+  # default: changing it changes the DVC-tracked train/val.jsonl, so it is an explicit,
+  # reviewed decision rather than something that drifts. "proportional" matches the pool's
+  # age-group/sex shares; "balanced" targets equal counts per stratum.
+  sampling:
+    strategy: random
+    strata: [age_group, sex]
+
+  # Age-group cut points in years. Conventional adult/working-age/older bands rather than
+  # data-derived quantiles: quantiles fitted to this pool would shift whenever the pool does,
+  # making two runs' slices incomparable.
+  age_bins: [18, 45, 65, 80]
+
+  # Sentence-length bin edges in characters, pre-registered from the ADE *dev* split
+  # (n=854: p33=100, p67=152) on 2026-12-06, so no test split shaped them. Applied unchanged
+  # to glaucoma, where they are deliberately lopsided (that skew is a reported property of
+  # the dataset, not a reason to refit per dataset).
+  length_bins: [100, 152]
+
+  # Slices smaller than this are reported but flagged exploratory and kept out of the
+  # headline comparison. 30 is the conventional small-sample threshold; it is a presentation
+  # policy, not a significance test -- the bootstrap CIs carry the actual uncertainty.
+  min_slice_support: 30
+
+  # Bootstrap settings, reusing ade_eval's constants so every CI in the project is computed
+  # the same way. Not derived from run-to-run noise: the slicing re-reads saved run records
+  # and is fully deterministic given a seed.
+  bootstrap_seed: 42
+  bootstrap_resamples: 1000
+
+  # Hand-audit of the parsed age/sex against the note text. 20 notes is what one person can
+  # check carefully in a sitting; the summarize step reports agreement counts only.
+  audit_sample_size: 20
+  audit_seed: 42
+
 data_quality:
   # Great Expectations result_format for every suite in lablens.data_quality. Never
   # SUMMARY/COMPLETE: those GX levels embed sample *values* of failing rows

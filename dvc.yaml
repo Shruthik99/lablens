@@ -27,8 +27,10 @@ stages:
       --n ${n} --seed ${seed} --val-frac ${val_frac}
       --max-input-tokens ${max_input_tokens}
       --notes-revision ${hf_revisions.augmented_clinical_notes}
+      --sampling-strategy ${bias.sampling.strategy}
     deps:
       - src/lablens/prepare_t5_data.py
+      - src/lablens/bias_demographics.py
       - src/lablens/extract_rules.py
       - src/lablens/grounding.py
       - src/lablens/schema.py
@@ -40,9 +42,13 @@ stages:
       - val_frac
       - max_input_tokens
       - hf_revisions.augmented_clinical_notes
+      - bias.sampling.strategy
     outs:
       - data/t5/train.jsonl
       - data/t5/val.jsonl
+      # Coarse age-group/sex labels and medication counts for the selected notes, read by
+      # lablens.bias_representation. No note text, no medication names.
+      - data/t5/sample_manifest.json
 
   glaucoma_data:
     cmd: >-
