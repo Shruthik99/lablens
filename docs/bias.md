@@ -20,17 +20,20 @@ project, and none can be produced from the data available.
 the held-out exclusion" below). The scan uses the same predicate `prepare_t5_data` uses, so it
 describes the pool sampling actually draws from rather than an idealized one.
 
-- Age: 416 missing (1.4%), 630 present but unparseable (2.1%).
+- Age: 416 missing (1.4%), 44 present but unparseable (0.1%).
 - Sex: 596 missing (2.0%), 74 present but unrecognized (0.2%).
-- Age groups: 0-17 3,886 / 18-44 10,199 / 45-64 8,763 / 65-79 4,958 / 80+ 1,148 / unknown 1,046.
-- Sex: female 14,028 / male 15,302 / other 74 / unknown 596.
+- Age groups: 0-17 4,265 / 18-44 10,282 / 45-64 8,829 / 65-79 4,985 / 80+ 1,154 / unknown 460.
+- Sex: female 14,017 / male 15,288 / other 74 / unknown 596.
 - `unknown` is an explicit category everywhere. Nothing is imputed, and `unknown` carries its
   own quota in stratified sampling rather than being dropped or merged into a group.
 
-Values are parsed with documented rules: sub-year ages ("3 months") and newborn terms become
-0; the first integer in the string is taken as years; anything outside 0-120 or with no number
-is `unknown`. A value that is present but unrecognizable (sex "qwerty") is counted separately
-from a missing one, so a recording oddity never hides inside the missing rate.
+Values are parsed with documented rules: sub-year ages ("3 months", "a month old") and newborn
+terms become 0; a digit is taken first if present (the leftmost one), otherwise a spelled-out
+cardinal number is tried (zero to one hundred twenty, hyphenated compounds included, "a"/"an"
+meaning one before a unit — see "Hand audit" below for why); anything outside 0-120 or with no
+number at all is `unknown`. A value that is present but unrecognizable (sex "qwerty") is
+counted separately from a missing one, so a recording oddity never hides inside the missing
+rate.
 
 ### Hand audit
 
@@ -49,13 +52,35 @@ demographics_audit`):
 | sex | 20/20 | 0 | [0.839, 1.000] |
 
 The one age disagreement: the note gave the age as a **number word** ("three") rather than a
-digit, which `parse_age`'s digit-matching regex doesn't recognize, so it returned `unknown`
-instead of 3. This is a general parser gap, not a one-off — any note that spells out an age in
-words is more likely to be misclassified as `unknown` than one that writes a digit. At n=20
-with a single occurrence this can't be sized, only flagged. A fix (number-word parsing, e.g.
-via a small word-to-digit map) is planned separately rather than folded into this change,
-since it would shift the `age_missing`/`unparseable` counts and the age-group distribution
-reported above and deserves its own before/after check.
+digit, which `parse_age`'s digit-matching regex didn't recognize, so it returned `unknown`
+instead of 3. This was a general parser gap, not a one-off — any note that spells out an age
+in words was more likely to be misclassified as `unknown` than one that writes a digit.
+
+**Fixed** (2026-12-06): `parse_age` now also tries a spelled-out cardinal number (zero
+through one hundred twenty) when no digit is found, including hyphenated compounds
+("twenty-five") and "a"/"an" meaning one directly before a unit ("a month old", "an hour
+old") — see `_parse_number_word` in `src/lablens/bias_demographics.py`. It's deliberately
+narrow about *where* a number word counts as an age — either the whole value is nothing but
+the number phrase, or the number phrase sits immediately before a unit word — so a stray
+number word in unrelated text (e.g. "one of three siblings") isn't picked up; a stated digit
+elsewhere in the same value still takes priority over any word. No case-specific patching:
+it's the same general rule for every note.
+
+Before/after over the full eligible pool (`reports/bias/demographics_validation.json`,
+`make bias-demographics`):
+
+| | unparseable | unknown age group | 0-17 | 18-44 | 45-64 | 65-79 | 80+ |
+|---|---|---|---|---|---|---|---|
+| Before | 630 (2.1%) | 1,046 | 3,883 | 10,188 | 8,757 | 4,955 | 1,146 |
+| After | 44 (0.1%) | 460 | 4,265 | 10,282 | 8,829 | 4,985 | 1,154 |
+
+Most of the 630 previously-unparseable ages turned out to be spelled-out numbers: `unknown`
+age groups drop by 586 (1,046 -> 460; the remaining 44 are genuinely unparseable, e.g. "adult"),
+nearly all landing in `0-17` (+382, the age group where a spelled-out age is most common in
+this corpus) with smaller gains elsewhere. `missing`
+(416, no age recorded at all) is untouched, as expected — this fix only changes how a
+*present* value is parsed. The representation sample below reflects the same correction (the
+500 selected notes don't change, only how some of them are labeled).
 
 ## Representation
 
@@ -64,9 +89,9 @@ eligible pool, using total variation distance (0 = identical to the pool, 1 = di
 
 | Dimension | TVD, random sampling |
 |---|---|
-| age_group | 0.0347 |
+| age_group | 0.0341 |
 | sex | 0.0200 |
-| age_group x sex | 0.0644 |
+| age_group x sex | 0.0622 |
 
 A plain random sample of 500 is already close to the pool. The skew that exists is small, and
 nothing here suggests a group is badly under-represented.
@@ -78,10 +103,10 @@ drop is not uniform:
 
 | Age group | drop rate | | Sex | drop rate |
 |---|---|---|---|---|
-| 0-17 | 0.823 | | female | 0.748 |
-| 18-44 | 0.748 | | male | 0.754 |
-| 45-64 | 0.744 | | unknown | 0.868 |
-| 65-79 | 0.721 | | other | 1.000 (5 notes) |
+| 0-17 | 0.807 | | female | 0.748 |
+| 18-44 | 0.747 | | male | 0.754 |
+| 45-64 | 0.742 | | unknown | 0.868 |
+| 65-79 | 0.722 | | other | 1.000 (5 notes) |
 | 80+ | 0.776 | | | |
 
 Pediatric notes are ~10 points more likely to yield no weak label than 65-79 notes, and notes
@@ -102,12 +127,12 @@ overwriting `data/t5`) and writes `reports/bias/mitigation.json`:
 
 | Dimension | random | proportional | change |
 |---|---|---|---|
-| age_group | 0.0347 | 0.0027 | -0.0320 |
+| age_group | 0.0341 | 0.0016 | -0.0325 |
 | sex | 0.0200 | 0.0025 | -0.0175 |
-| age_group x sex | 0.0644 | 0.0052 | -0.0591 |
+| age_group x sex | 0.0622 | 0.0051 | -0.0570 |
 
-Representation improves roughly 12x, and the label distribution barely moves (mean medications
-per example 1.896 -> 1.886; 948 -> 943 total). So stratification is close to free here — but
+Representation improves roughly 20x, and the label distribution barely moves (mean medications
+per example 1.896 -> 1.890; 948 -> 945 total). So stratification is close to free here — but
 it is fixing a small problem, and should be read as *guaranteeing* representation rather than
 repairing a serious skew.
 

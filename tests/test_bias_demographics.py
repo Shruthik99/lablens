@@ -137,6 +137,51 @@ def test_parse_age_rejects_out_of_range_values_rather_than_clamping():
     assert parse_age("120") == 120
 
 
+def test_parse_age_reads_bare_number_words():
+    assert parse_age("three") == 3
+    assert parse_age("seventeen") == 17
+    assert parse_age("zero") == 0
+
+
+def test_parse_age_reads_number_words_with_a_unit():
+    assert parse_age("three-year-old") == 3
+    assert parse_age("three years old") == 3
+    assert parse_age("seventeen-year-old") == 17
+
+
+def test_parse_age_reads_hyphenated_compound_number_words():
+    assert parse_age("twenty-five") == 25
+    assert parse_age("twenty-five years old") == 25
+    assert parse_age("twenty-five-year-old") == 25
+
+
+def test_parse_age_reads_number_words_up_to_one_hundred_twenty():
+    assert parse_age("one hundred") == 100
+    assert parse_age("one hundred and five") == 105
+    assert parse_age("one hundred twenty") == 120
+    assert parse_age("one hundred twenty five") is None  # out of MIN_AGE..MAX_AGE
+
+
+def test_parse_age_maps_number_word_sub_year_ages_to_zero():
+    assert parse_age("two-month-old") == 0
+    assert parse_age("three weeks") == 0
+
+
+def test_parse_age_reads_a_or_an_before_a_unit_as_one():
+    assert parse_age("a month old") == 0  # sub-year unit still forces 0
+    assert parse_age("an hour old") == 0
+    assert parse_age("a year old") == 1
+
+
+def test_parse_age_prefers_a_stated_digit_over_an_unrelated_number_word():
+    assert parse_age("a 2-month-old") == 0
+    assert parse_age("45-year-old, one of three siblings") == 45
+
+
+def test_parse_age_does_not_mistake_an_unrelated_number_word_for_an_age():
+    assert parse_age("one of three siblings") is None
+
+
 # --- age_group ---
 
 
