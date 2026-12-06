@@ -270,6 +270,13 @@ and `reports/bias/representation.json` regenerated):
 Not retrained: `models/flan-t5` was trained on the pre-fix data version (see README for its
 recorded data hash). Retraining on the corrected data is a separate, not-yet-done step.
 
+Duplicate notes: the line count stayed at 450 because the note that filled the freed slot has
+the same text as a note already in the sample. The source dataset contains identical note texts
+under different idx values: the 500-note sample has 483 unique note texts (16 duplicate groups,
+at most 3 copies), and train.jsonl now has 434 unique lines out of 450 (435 before the fix). No
+duplicate crosses the train/val split (0 shared notes), so validation was measured on unseen
+notes. Content-based deduplication is planned for the next data rebuild and retraining.
+
 ## Limitations
 
 - Training demographics are **GPT-4-written approximations** of what a note says, not chart
