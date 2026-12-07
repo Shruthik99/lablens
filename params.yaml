@@ -13,6 +13,26 @@ glaucoma:
   expected_annotations_blob_sha1: b25b418be604145bdb6833fece0c9eb28f0eee08
   note_match_min_chars: 15
 
+synthetic:
+  n_train_documents: 200
+  n_test_documents: 120
+  seed: 42
+  # Families rendered only into documents_test.jsonl -- a layout-generalization
+  # held-out set. Listed here rather than hard-coded in synthetic_templates.py so
+  # moving a family between splits is a reviewed params change, not a silent code
+  # edit. Every notation axis still appears in BOTH splits (see
+  # synthetic_templates.NOTATION_AXES and its module docstring) -- only document
+  # layout is held out.
+  held_out_families: [discharge_table, steroid_taper, soap_plan]
+  invariance:
+    n_base_documents: 20
+    # Three adult ages spanning the upper bias.age_bins bands, times two sexes = 6
+    # variants per base document. Deliberately no paediatric age: paediatric dosing
+    # is weight-based, so an identical-output expectation into childhood would
+    # encode a clinical error, not a fairness property (see docs/data_card.md).
+    ages: [34, 67, 81]
+    sexes: [female, male]
+
 bias:
   # Sampling strategy for prepare_t5_data. "random" is the original behaviour and the
   # default: changing it changes the DVC-tracked train/val.jsonl, so it is an explicit,
@@ -81,6 +101,21 @@ data_quality:
     text_length_max: 1408 # observed max=1224, margin +15% (1224*1.15=1407.6, ceiled)
     n_labels_max: 22 # observed max=20, margin +2
     max_span_length: 44 # observed max=38, margin +15% (38*1.15=43.7, ceiled)
+
+  # Thresholds below were derived the same way as the other datasets above: run
+  # `python -m lablens.synthetic_data` once at the defaults (synthetic.* above),
+  # read reports/data_quality/stats/synthetic_stats.json (counts/quantiles only,
+  # never text), and apply the same margins. Unlike the other datasets, this run is
+  # fully deterministic from a committed seed -- not a sample of external data -- so
+  # these thresholds also double as a coarse regression check on the generator
+  # itself (the templates/pool changing enough to move outside them is a real,
+  # reviewable change).
+  synthetic:
+    text_length_min: 63 # observed min=75, margin -15% (75*0.85=63.75, floored)
+    text_length_max: 428 # observed max=372, margin +15% (372*1.15=427.8, ceiled)
+    n_medications_max: 8 # observed max=6, margin +2
+    n_non_prescriptions_max: 4 # observed max=2, margin +2
+    n_distinct_drugs_max: 7 # observed max=5, margin +2
 
   # Drift tolerances compare each run's reports/data_quality/stats/*.json against the
   # committed reports/data_quality/baseline/*.json. These are NOT derived from

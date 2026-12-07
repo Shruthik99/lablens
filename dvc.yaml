@@ -71,10 +71,45 @@ stages:
       - reports/glaucoma_quality_report.json:
           cache: false
 
+  synthetic_data:
+    cmd: >-
+      python -m lablens.synthetic_data --out data/synthetic
+      --seed ${synthetic.seed}
+      --n-train-documents ${synthetic.n_train_documents}
+      --n-test-documents ${synthetic.n_test_documents}
+      --invariance-base-documents ${synthetic.invariance.n_base_documents}
+      --params-path params.yaml
+      --quality-report reports/synthetic_quality_report.json
+    deps:
+      - src/lablens/synthetic_data.py
+      - src/lablens/synthetic_templates.py
+      - src/lablens/schema.py
+    params:
+      - synthetic.seed
+      - synthetic.n_train_documents
+      - synthetic.n_test_documents
+      - synthetic.invariance.n_base_documents
+      # Not interpolated into `cmd` (DVC renders a list param as an unquoted Python
+      # repr, which an int-typed CLI flag can't parse) -- synthetic_data.py reads
+      # these two straight out of params.yaml via --params-path instead (see
+      # load_invariance_demographics). Declared here so editing either still
+      # invalidates this stage.
+      - synthetic.invariance.ages
+      - synthetic.invariance.sexes
+    outs:
+      - data/synthetic/documents_train.jsonl
+      - data/synthetic/documents_test.jsonl
+      - data/synthetic/invariance.jsonl
+      - data/synthetic/manifest.json
+    metrics:
+      - reports/synthetic_quality_report.json:
+          cache: false
+
   validate:
     cmd: >-
       python -m lablens.validate_data --t5-dir data/t5 --ade-dir data/ade
-      --glaucoma-dir data/glaucoma --out reports/validation_report.json
+      --glaucoma-dir data/glaucoma --synthetic-dir data/synthetic
+      --out reports/validation_report.json
     deps:
       - data/t5/train.jsonl
       - data/t5/val.jsonl
@@ -82,6 +117,10 @@ stages:
       - data/ade/split.json
       - data/glaucoma/sentences_original.jsonl
       - data/glaucoma/sentences_deduplicated.jsonl
+      - data/synthetic/documents_train.jsonl
+      - data/synthetic/documents_test.jsonl
+      - data/synthetic/invariance.jsonl
+      - data/synthetic/manifest.json
       - src/lablens/validate_data.py
       - src/lablens/t5_format.py
     outs:
@@ -91,7 +130,7 @@ stages:
   data_quality:
     cmd: >-
       python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade
-      --glaucoma-dir data/glaucoma --params-path params.yaml
+      --glaucoma-dir data/glaucoma --synthetic-dir data/synthetic --params-path params.yaml
       --out reports/data_quality/data_quality_report.json
       --stats-dir reports/data_quality/stats
       --baseline-dir reports/data_quality/baseline
@@ -100,10 +139,13 @@ stages:
       - data/t5/val.jsonl
       - data/ade/sentences.jsonl
       - data/glaucoma/sentences_original.jsonl
+      - data/synthetic/documents_train.jsonl
+      - data/synthetic/documents_test.jsonl
       - reports/validation_report.json
       - reports/data_quality/baseline/t5_baseline.json
       - reports/data_quality/baseline/ade_baseline.json
       - reports/data_quality/baseline/glaucoma_baseline.json
+      - reports/data_quality/baseline/synthetic_baseline.json
       - src/lablens/data_quality.py
       - src/lablens/t5_format.py
       - src/lablens/glaucoma_data.py
@@ -113,6 +155,7 @@ stages:
       - data_quality.t5
       - data_quality.ade
       - data_quality.glaucoma
+      - data_quality.synthetic
       - data_quality.drift
     outs:
       - reports/data_quality/data_quality_report.json:
@@ -124,11 +167,13 @@ stages:
           cache: false
       - reports/data_quality/stats/glaucoma_stats.json:
           cache: false
+      - reports/data_quality/stats/synthetic_stats.json:
+          cache: false
 
   data_report:
     cmd: >-
       python -m lablens.data_report --t5-dir data/t5 --ade-dir data/ade
-      --glaucoma-dir data/glaucoma
+      --glaucoma-dir data/glaucoma --synthetic-dir data/synthetic
       --ade-revision ${hf_revisions.ade_corpus_v2}
       --notes-revision ${hf_revisions.augmented_clinical_notes}
       --glaucoma-repo ${glaucoma.repo} --glaucoma-revision ${glaucoma.revision}
@@ -139,6 +184,10 @@ stages:
       - data/ade/split.json
       - data/glaucoma/sentences_original.jsonl
       - data/glaucoma/sentences_deduplicated.jsonl
+      - data/synthetic/documents_train.jsonl
+      - data/synthetic/documents_test.jsonl
+      - data/synthetic/invariance.jsonl
+      - data/synthetic/manifest.json
       - reports/validation_report.json
       - reports/data_quality/data_quality_report.json
       - src/lablens/data_report.py

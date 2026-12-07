@@ -5,6 +5,7 @@
     "t5": true,
     "ade": true,
     "glaucoma_sentence": true,
+    "synthetic": true,
     "glaucoma_label": true
   }
 }

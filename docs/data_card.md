@@ -117,6 +117,67 @@ datasets.
     predictions found 0 were real drugs, i.e. the gap is a true recall failure, not a
     scoring artifact.
 
+## Synthetic Discharge Documents
+
+- **Purpose**: fills gaps no other dataset here covers -- discharge-style document
+  layout (numbered medication lists, CONTINUE/STOP sections, tables, SOAP notes),
+  notation breadth the rules extractor cannot parse (percent strengths,
+  ophthalmic/otic routes, drop/puff dosages, tapers), negatives (allergies,
+  discussed-but-not-prescribed drugs), and exact character-offset gold labels. Never a
+  replacement for real data, never used in the frozen ADE/glaucoma evaluations, and no
+  extractor is retrained on it (CLAUDE.md).
+- **Source**: generated in-repo, template-based and seeded (no LLM), by
+  `src/lablens/synthetic_data.py` from the drug pool and notation vocabulary in
+  `src/lablens/synthetic_templates.py`. Drug names are chosen from general knowledge of
+  commonly prescribed US medications, never from the ADE or glaucoma evaluation sets
+  (`make synthetic-pool-overlap` reports, but never enforces, how much the pool
+  overlaps those sets); notation (abbreviations, routes, strengths, tapers) is authored
+  from general prescribing convention, not derived from `extract_rules.py`'s regexes.
+- **License**: not applicable -- generated content, no upstream source.
+- **Pinned revision**: not an upstream revision; reproducibility comes from the
+  committed generator code plus `params.yaml` → `synthetic.seed` (`42`) and
+  `synthetic.n_train_documents`/`n_test_documents`/`invariance.*`. `manifest.json`
+  records a `pool_sha256` of the drug pool and category profiles that produced a run.
+- **Size**: 200 train documents, 120 test documents, 120 invariance-set documents (20
+  base documents x 3 ages x 2 sexes) at the committed defaults
+  (`reports/data_report.json` → `synthetic`).
+- **Format**: one JSON document per line (`data/synthetic/documents_train.jsonl`,
+  `documents_test.jsonl`, `invariance.jsonl`), each with `text`, a `medications` list
+  (the `Medication` schema plus exact per-mention `start`/`end` offsets, a per-field
+  `spans` map, and `line_span`), and a `non_prescriptions` list (`kind` ∈ `allergy`,
+  `discussed_not_prescribed`, `family_history`, `lab_or_test`).
+- **Fields used**: all of them -- this is the first Lab Lens dataset to populate
+  `Medication.action`/`setting` (every other extractor leaves both `unknown`).
+- **Splits**: by template family, over document **layout only** --
+  `discharge_table`, `steroid_taper`, and `soap_plan` (`params.yaml` →
+  `synthetic.held_out_families`) are rendered only into `documents_test.jsonl`, so it
+  measures generalization to unseen layouts. Every notation axis (abbreviations,
+  percent strengths, ophthalmic/otic routes, drop/puff dosages, PRN, tapers, stops,
+  allergies) appears in both splits by construction -- a held-out-set score gap
+  reflects unseen layout, not unseen notation.
+- **Preprocessing**: none -- documents are generated directly in final form. Offsets
+  are recorded as each document is constructed, never recovered by searching the
+  finished text.
+- **Privacy**: contains no real patient data of any kind -- every document is built
+  entirely from the committed vocabulary in `synthetic_templates.py`. The generator
+  never logs document text, only counts.
+- **Known issues**:
+  - **Not representative of real discharge documents.** Template documents have no
+    OCR noise, no within-document abbreviation inconsistency, and no transcription
+    errors; scores on this set may over- or under-estimate real extractor
+    performance, in either direction -- the layouts are cleaner than real paperwork,
+    but the notation is deliberately harder than what the current extractors handle.
+  - **Synthetic offsets are not the line-bound convention `extract_rules.py` uses.**
+    `Medication.start`/`end` here is the drug mention's own span; the containing line
+    is recovered via the separate `line_span` field, not `start`/`end` itself.
+  - **Demographic invariance is defined over medication field tuples, not raw
+    offsets** -- offsets necessarily shift with a variant's demographic sentence
+    length, so "expected outputs identical" means the drug/strength/dosage/route/
+    frequency/duration/action/setting tuple, never the character positions.
+  - **Invariance ages are adult-only (34, 67, 81).** Paediatric dosing is
+    weight-based, so an identical-output expectation into childhood would encode a
+    clinical error, not a fairness property -- no paediatric age is included.
+
 ## Planned, not yet used
 
 Listed in [DATA_LICENSES.md](../DATA_LICENSES.md) as checked (Phase 1 inspection) but not wired

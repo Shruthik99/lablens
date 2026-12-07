@@ -1,0 +1,36 @@
+{
+  "train": {
+    "documents": 200,
+    "total_medications": 717,
+    "total_non_prescriptions": 54,
+    "by_family": {
+      "discharge_numbered_list": 40,
+      "continue_stop_sections": 40,
+      "narrative_plan": 40,
+      "ophthalmic_regimen": 40,
+      "allergy_and_home_meds": 40
+    }
+  },
+  "test": {
+    "documents": 120,
+    "total_medications": 427,
+    "total_non_prescriptions": 40,
+    "by_family": {
+      "discharge_table": 40,
+      "steroid_taper": 40,
+      "soap_plan": 40
+    }
+  },
+  "invariance": {
+    "documents": 120,
+    "groups": 20
+  },
+  "limitations": [
+    "Template-generated documents, not real discharge paperwork: no OCR noise, no within-document abbreviation inconsistency, no transcription errors.",
+    "Synthetic documents are not representative of real documents; scores on this set may over- or under-estimate real extractor performance, in either direction.",
+    "The train/test split is over document layout only -- every notation axis (synthetic_templates.NOTATION_AXES) appears in both splits by construction, so a held-out-set score gap reflects unseen layout, not unseen notation.",
+    "Demographic invariance (invariance.jsonl) is defined over medication field tuples, not raw character offsets, which necessarily shift with document length across variants.",
+    "Invariance ages are adult-only: paediatric dosing is weight-based, so an identical-output expectation into childhood would encode a clinical error, not a fairness property.",
+    "No document text appears anywhere in this report -- counts only."
+  ]
+}

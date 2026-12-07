@@ -1,4 +1,4 @@
-.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation
+.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap
 
 setup:
 	python -m pip install --upgrade pip
@@ -183,9 +183,25 @@ bias-mitigation:
 
 bias: bias-demographics bias-representation bias-slices
 
+# --- synthetic discharge documents (gap-filling, never used in the frozen ADE/
+# glaucoma evaluations -- see docs/data_card.md and CLAUDE.md) ---
+
+synthetic-data:
+	python -m lablens.synthetic_data --out data/synthetic --params-path params.yaml \
+		--quality-report reports/synthetic_quality_report.json
+
+# Counts only, read from already-ingested data/ade and data/glaucoma (run `make
+# pipeline` first if those aren't present). Deliberately NOT part of `dvc repro`/the
+# Airflow DAG, like `make data-quality-baseline` -- a human-reviewed accounting, never
+# an enforced constraint (see synthetic_templates.py's module docstring).
+synthetic-pool-overlap:
+	python -m lablens.synthetic_data --pool-overlap reports/synthetic/pool_overlap.json \
+		--ade-sentences data/ade/sentences.jsonl \
+		--glaucoma-sentences data/glaucoma/sentences_original.jsonl
+
 data-quality:
 	python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade \
-		--glaucoma-dir data/glaucoma --params-path params.yaml
+		--glaucoma-dir data/glaucoma --synthetic-dir data/synthetic --params-path params.yaml
 
 # Deliberately NOT part of `pipeline` (dvc repro) or the Airflow DAG -- the only
 # explicit, human-reviewed action that overwrites the committed baseline under
@@ -193,5 +209,6 @@ data-quality:
 # only if the new baseline is actually intended.
 data-quality-baseline:
 	python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade \
-		--glaucoma-dir data/glaucoma --stats-dir reports/data_quality/stats \
+		--glaucoma-dir data/glaucoma --synthetic-dir data/synthetic \
+		--stats-dir reports/data_quality/stats \
 		--baseline-dir reports/data_quality/baseline --accept-baseline

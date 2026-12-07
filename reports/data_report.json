@@ -41,6 +41,36 @@
     "duplicate_groups_collapsed": 310,
     "conflicting_groups": 23
   },
+  "synthetic": {
+    "train": {
+      "documents": 200,
+      "total_medications": 717,
+      "total_non_prescriptions": 54,
+      "by_family": {
+        "allergy_and_home_meds": 40,
+        "continue_stop_sections": 40,
+        "discharge_numbered_list": 40,
+        "narrative_plan": 40,
+        "ophthalmic_regimen": 40
+      }
+    },
+    "test": {
+      "documents": 120,
+      "total_medications": 427,
+      "total_non_prescriptions": 40,
+      "by_family": {
+        "discharge_table": 40,
+        "soap_plan": 40,
+        "steroid_taper": 40
+      }
+    },
+    "invariance": {
+      "documents": 120,
+      "groups": 20
+    },
+    "seed": 42,
+    "pool_sha256": "27d77349b7f5fb952dea52e47a8e59dd19b70924db9fb57446d57b20dda47b37"
+  },
   "hf_revisions": {
     "ade_corpus_v2": "4ba01c71687dd7c996597042449448ea312126cf",
     "augmented_clinical_notes": "c1cb55e3fb2a08bef749c0de59500ef97ca582b6"
