@@ -198,6 +198,9 @@ class LexiconEntry:
     rxcui: str | None
     tty: str | None
     ambiguous: bool
+    # Set only for a curated clinical-abbreviation entry (see AbbreviationExpansion below):
+    # the ingredient name the abbreviation stands for. None for every ordinary lexicon term.
+    expanded_ingredient: str | None = None
 
 
 def _read_resource(filename: str) -> str:
@@ -273,7 +276,119 @@ class LexiconIndex:
         return len(self.entries)
 
 
-def _build_index(entries: list[LexiconEntry], *, requires_context: bool) -> LexiconIndex:
+@dataclass(frozen=True)
+class AbbreviationExpansion:
+    """A curated clinical drug abbreviation: written surface form -> the RxNorm ingredient
+    name it stands for. `ambiguous=True` means the abbreviation also has a common non-drug
+    (or second-drug) reading that the existing dose/route/verb context gate (`extract_rules.
+    _apply_context_gate`) is relied on to screen out -- the same mechanism every other
+    ambiguous lexicon entry (resources/ambiguity_list.txt) already goes through. Gating only
+    helps when the competing reading never itself carries a dose/route pattern; where it does
+    (a route word) or where the collision is with another real drug, the entry is left out of
+    this table entirely rather than marked ambiguous -- see the exclusions documented below.
+    """
+
+    surface: str
+    canonical: str
+    ambiguous: bool
+
+
+# Every `canonical` below must be a real RxNorm IN/PIN entry (verified against
+# resources/rxnorm_lexicon.tsv while curating this table, and enforced again at index-build
+# time in _build_index: an unresolvable canonical raises rather than silently matching
+# nothing). Two spellings are listed where real notation varies (a hyphen/space tokenizes
+# the same; a run with no separator, e.g. "5FU", does not).
+#
+# Deliberately excluded, with the common non-drug (or second-drug) meaning that the context
+# gate cannot separate from the drug sense:
+#   MS   - multiple sclerosis is the far more common reading in discharge text.
+#   CTX  - two real drugs collide (cyclophosphamide vs ceftriaxone); gating can't tell which.
+#   AZA  - two real drugs collide (azathioprine vs azacitidine), same reasoning as CTX.
+#   AZT  - three-way collision (zidovudine / azathioprine / aztreonam), ISMP-flagged.
+#   INH  - also the route abbreviation for "inhaled"/"inhalation" (this repo's own synthetic
+#          documents write doses like "2 puffs INH"); the competing reading carries exactly
+#          the dose/route pattern the gate is supposed to require, so gating cannot rescue it.
+#   FLU  - influenza (a disease), not a drug, in nearly all discharge-summary usage.
+#   HEP  - "Hep B"/"Hep C" (hepatitis) is far more common than heparin.
+#   EPO  - collides with "Exclusive Provider Organization" in insurance/plan sections.
+#   DIG  - not standard written shorthand for digoxin in practice; collides with lab/general use.
+#   DPH  - historically ambiguous between diphenhydramine and diphenylhydantoin (old name for
+#          phenytoin).
+_ABBREVIATION_EXPANSIONS: tuple[AbbreviationExpansion, ...] = (
+    # Oncology
+    AbbreviationExpansion("MTX", "methotrexate", ambiguous=False),
+    AbbreviationExpansion("5-FU", "fluorouracil", ambiguous=False),
+    AbbreviationExpansion("5FU", "fluorouracil", ambiguous=False),
+    AbbreviationExpansion("6-MP", "mercaptopurine", ambiguous=False),
+    AbbreviationExpansion("6MP", "mercaptopurine", ambiguous=False),
+    AbbreviationExpansion("CDDP", "cisplatin", ambiguous=False),
+    AbbreviationExpansion("VCR", "vincristine", ambiguous=False),
+    AbbreviationExpansion("ARA-C", "cytarabine", ambiguous=False),
+    AbbreviationExpansion("ARAC", "cytarabine", ambiguous=False),
+    AbbreviationExpansion("ATRA", "tretinoin", ambiguous=False),
+    # Transplant/immunology
+    AbbreviationExpansion("MMF", "mycophenolate", ambiguous=False),
+    AbbreviationExpansion("HCQ", "hydroxychloroquine", ambiguous=False),
+    # Transplant/immunology -- gated: competing reading is a diagnosis/procedure, not a drug
+    AbbreviationExpansion(
+        "TAC", "tacrolimus", ambiguous=True
+    ),  # topical anesthetic mix / surgical abbrev
+    AbbreviationExpansion("CSA", "cyclosporine", ambiguous=True),  # central sleep apnea
+    # Infectious disease
+    AbbreviationExpansion("SMX", "sulfamethoxazole", ambiguous=False),
+    AbbreviationExpansion("RIF", "rifampin", ambiguous=False),
+    AbbreviationExpansion("PZA", "pyrazinamide", ambiguous=False),
+    AbbreviationExpansion("VANC", "vancomycin", ambiguous=False),
+    # Infectious disease -- gated
+    AbbreviationExpansion("EMB", "ethambutol", ambiguous=True),  # endomyocardial biopsy
+    AbbreviationExpansion("PCN", "penicillin g", ambiguous=True),  # percutaneous nephrostomy
+    AbbreviationExpansion("TMP", "trimethoprim", ambiguous=True),  # transmembrane pressure
+    # Cardiology
+    AbbreviationExpansion("NTG", "nitroglycerin", ambiguous=False),
+    AbbreviationExpansion("KCL", "potassium chloride", ambiguous=False),
+    AbbreviationExpansion("ISDN", "isosorbide dinitrate", ambiguous=False),
+    AbbreviationExpansion("ISMN", "isosorbide mononitrate", ambiguous=False),
+    AbbreviationExpansion("HCTZ", "hydrochlorothiazide", ambiguous=False),
+    # Cardiology -- gated: anesthesiology risk-class notation ("ASA II")
+    AbbreviationExpansion("ASA", "aspirin", ambiguous=True),
+    # Analgesia
+    AbbreviationExpansion("APAP", "acetaminophen", ambiguous=False),
+    AbbreviationExpansion("MSO4", "morphine sulfate", ambiguous=False),
+    # Endocrine
+    AbbreviationExpansion("PTU", "propylthiouracil", ambiguous=False),
+    # Neuro
+    AbbreviationExpansion("VPA", "valproic acid", ambiguous=False),
+)
+
+
+def _merge_abbreviation_entries(by_key: dict[tuple[str, ...], LexiconEntry], mode: str) -> None:
+    """Add one LexiconEntry per curated abbreviation, resolved against its canonical
+    ingredient's real entry in `by_key`. Mutates `by_key` in place; `setdefault` means a real
+    lexicon term is never shadowed by an abbreviation."""
+    for expansion in _ABBREVIATION_EXPANSIONS:
+        canonical_key = tuple(token for token, _, _ in _tokenize(expansion.canonical))
+        canonical_entry = by_key.get(canonical_key)
+        if canonical_entry is None:
+            raise ValueError(
+                f"abbreviation expansion target {expansion.canonical!r} (for "
+                f"{expansion.surface!r}) not found in lexicon mode {mode!r}"
+            )
+        abbrev_key = tuple(token for token, _, _ in _tokenize(expansion.surface))
+        by_key.setdefault(
+            abbrev_key,
+            LexiconEntry(
+                name=" ".join(abbrev_key),
+                rxcui=canonical_entry.rxcui,
+                tty=canonical_entry.tty,
+                ambiguous=expansion.ambiguous,
+                expanded_ingredient=canonical_entry.name,
+            ),
+        )
+
+
+def _build_index(
+    entries: list[LexiconEntry], *, requires_context: bool, include_abbreviations: bool, mode: str
+) -> LexiconIndex:
     """Index entries by token tuple, with candidate lengths bucketed by first token.
 
     Keying by tokens rather than surface form means a name appearing twice collapses to
@@ -286,6 +401,9 @@ def _build_index(entries: list[LexiconEntry], *, requires_context: bool) -> Lexi
         key = tuple(token for token, _, _ in _tokenize(entry.name))
         if key:
             by_key.setdefault(key, entry)
+
+    if include_abbreviations:
+        _merge_abbreviation_entries(by_key, mode)
 
     lengths: dict[str, set[int]] = {}
     for key in by_key:
@@ -306,12 +424,18 @@ def _check_mode(mode: str) -> str:
     return mode
 
 
-# maxsize=2 rather than the default 128: each RxNorm index holds up to 23k terms, and the
-# comparison runner walks every mode in turn.
-@lru_cache(maxsize=2)
-def _get_index(mode: str) -> LexiconIndex:
+# maxsize=4 rather than the default 128: each RxNorm index holds up to 23k terms, the
+# comparison runner walks every mode in turn, and include_abbreviations doubles the states
+# per mode (used to reproduce pre-abbreviation-support matching for before/after comparisons).
+@lru_cache(maxsize=4)
+def _get_index(mode: str, include_abbreviations: bool = True) -> LexiconIndex:
     _check_mode(mode)
-    return _build_index(_load_entries(mode), requires_context=mode in _CONTEXT_MODES)
+    return _build_index(
+        _load_entries(mode),
+        requires_context=mode in _CONTEXT_MODES,
+        include_abbreviations=include_abbreviations and mode != HANDWRITTEN,
+        mode=mode,
+    )
 
 
 def clear_lexicon_cache() -> None:
@@ -325,12 +449,12 @@ def warm_lexicon_cache(mode: str = DEFAULT_LEXICON_MODE) -> None:
     Callers that time extraction should warm first, or the first call pays the whole
     index build and reports it as that case's extraction time.
     """
-    _get_index(mode)
+    _get_index(mode, True)
 
 
 def lexicon_size(mode: str = DEFAULT_LEXICON_MODE) -> int:
     """Number of distinct terms a mode matches on."""
-    return len(_get_index(mode))
+    return len(_get_index(mode, True))
 
 
 def lookup(name: str, mode: str = DEFAULT_LEXICON_MODE) -> LexiconEntry | None:
@@ -339,7 +463,7 @@ def lookup(name: str, mode: str = DEFAULT_LEXICON_MODE) -> LexiconEntry | None:
     For callers that have a drug name from elsewhere (e.g. a weak-label source) and need
     its RxNorm provenance/ambiguity flag, without running full extraction over a note.
     """
-    index = _get_index(_check_mode(mode))
+    index = _get_index(_check_mode(mode), True)
     key = tuple(token for token, _, _ in _tokenize(name))
     return index.entries.get(key)
 
@@ -578,8 +702,120 @@ def _preceding_attributes(
     return strengths, dosages, routes, claim_starts
 
 
-def extract(text: str, mode: str = DEFAULT_LEXICON_MODE) -> list[Medication]:
-    index = _get_index(_check_mode(mode))
+@dataclass(frozen=True)
+class _Attributes:
+    strength: str | None
+    dosage: str | None
+    route: str | None
+    frequency: str | None
+    duration: str | None
+
+
+def _compute_attributes(
+    line: str, drug_matches: list[tuple[LexiconEntry, str, int, int]], *, log: bool = True
+) -> list[_Attributes]:
+    """Strength/dosage/route/frequency/duration for each match in `drug_matches`, via the
+    existing preceding/forward-adjacency and sentence-bounded segment-window logic.
+
+    A pure function of the match list's own positions, so it is run twice per line: once on
+    the pre-dedup matches (so _dedupe_same_drug_within_sentence can compare two candidate
+    matches' own attributes before deciding whether they name the same drug mention), and
+    once more on the final, deduped list to build Medication records -- a surviving match's
+    segment window may legitimately extend further once a dropped neighbour no longer
+    truncates it, so the first pass's values are not reused for the second.
+    """
+    preceding_strengths, preceding_dosages, preceding_routes, claim_starts = _preceding_attributes(
+        line, drug_matches
+    )
+
+    results = []
+    for i, (_entry, drug, drug_start, drug_end) in enumerate(drug_matches):
+        segment_end = drug_matches[i + 1][2] if i + 1 < len(drug_matches) else len(line)
+        segment_end = min(segment_end, _sentence_end(line, drug_start))
+        if i + 1 in claim_starts:
+            # The next drug's attribute precedes it in this gap; don't claim it here.
+            segment_end = min(segment_end, claim_starts[i + 1])
+        segment = line[drug_start:segment_end]
+        text_after_drug = line[drug_end:segment_end]
+
+        if log:
+            logger.debug("drug match: %r at [%d, %d)", drug, drug_start, segment_end)
+            logger.debug("attribute window: %r", segment)
+
+        strength = preceding_strengths.get(i) or _forward_match(
+            _FORWARD_STRENGTH_RE, text_after_drug
+        )
+        dosage = preceding_dosages.get(i) or _forward_match(_FORWARD_DOSAGE_RE, text_after_drug)
+        route = preceding_routes.get(i) or _forward_match(_FORWARD_ROUTE_RE, text_after_drug)
+        frequency = _first_match(_FREQUENCY_RE, segment)
+        duration = _first_match(_DURATION_RE, segment)
+
+        if log:
+            logger.debug("strength: %s", strength or "not found")
+            logger.debug("dosage: %s", dosage or "not found")
+            logger.debug("route: %s", route or "not found")
+            logger.debug("frequency: %s", frequency or "not found")
+            logger.debug("duration: %s", duration or "not found")
+
+        results.append(_Attributes(strength, dosage, route, frequency, duration))
+    return results
+
+
+def _attributes_conflict(a: _Attributes, b: _Attributes) -> bool:
+    """True if a and b disagree on strength, route, or frequency -- both present and
+    different (case-insensitively). A field present on only one side is not a conflict:
+    of a duplicate pair's two windows, usually only one captures the dose at all."""
+    for left, right in ((a.strength, b.strength), (a.route, b.route), (a.frequency, b.frequency)):
+        if left is not None and right is not None and left.lower() != right.lower():
+            return True
+    return False
+
+
+def _dedupe_same_drug_within_sentence(
+    line: str,
+    matches: list[tuple[LexiconEntry, str, int, int]],
+    attributes: list[_Attributes],
+) -> list[tuple[LexiconEntry, str, int, int]]:
+    """Keep one mention when an abbreviation and its own expanded ingredient both name the
+    same drug in one sentence (e.g. "5-fluorouracil (5-FU)"), unless their own extracted
+    strength, route, or frequency actually conflict -- a real dose change written with one
+    side abbreviated ("MTX 10 mg weekly, methotrexate 5 mg monthly") must not collapse into
+    one mention.
+
+    Restricted to an abbreviation <-> its own full ingredient name pair -- not a general
+    same-RxCUI dedup. Two full-name mentions of the same drug are never merged, since that
+    is exactly the shape of a real dose change ("Reduce metoprolol 50 mg to metoprolol 25 mg
+    daily"), abbreviation or not. Grouped by sentence, not the whole line, so the same drug
+    named again in a later sentence is still kept. Filtering rather than reordering
+    preserves the matches' left-to-right order, which _compute_attributes's second pass (run
+    on the result of this function) depends on.
+    """
+    groups: dict[tuple[int, str], list[int]] = {}
+    for i, (entry, _drug, start, _end) in enumerate(matches):
+        if entry.rxcui is None:
+            continue
+        groups.setdefault((_sentence_start(line, start), entry.rxcui), []).append(i)
+
+    drop: set[int] = set()
+    for indices in groups.values():
+        full_name_indices = [i for i in indices if matches[i][0].expanded_ingredient is None]
+        abbrev_indices = [i for i in indices if matches[i][0].expanded_ingredient is not None]
+        if not full_name_indices or not abbrev_indices:
+            continue
+        keep = full_name_indices[0]
+        for i in abbrev_indices:
+            if not _attributes_conflict(attributes[keep], attributes[i]):
+                drop.add(i)
+
+    return [match for i, match in enumerate(matches) if i not in drop]
+
+
+def extract(
+    text: str, mode: str = DEFAULT_LEXICON_MODE, include_abbreviations: bool = True
+) -> list[Medication]:
+    """include_abbreviations=False reproduces pre-abbreviation-support matching exactly --
+    for before/after comparisons, not a normal caller's setting."""
+    index = _get_index(_check_mode(mode), include_abbreviations)
     medications: list[Medication] = []
     offset = 0
 
@@ -598,56 +834,28 @@ def extract(text: str, mode: str = DEFAULT_LEXICON_MODE) -> list[Medication]:
         starts = {token[1]: idx for idx, token in enumerate(tokens)}
         if index.requires_context:
             drug_matches = _apply_context_gate(line, tokens, starts, drug_matches)
-
-        preceding_strengths, preceding_dosages, preceding_routes, claim_starts = (
-            _preceding_attributes(line, drug_matches)
+        drug_matches = _dedupe_same_drug_within_sentence(
+            line, drug_matches, _compute_attributes(line, drug_matches, log=False)
         )
 
-        for i, (entry, drug, drug_start, drug_end) in enumerate(drug_matches):
-            segment_start = drug_start
-            segment_end = drug_matches[i + 1][2] if i + 1 < len(drug_matches) else len(line)
-            segment_end = min(segment_end, _sentence_end(line, drug_start))
-            if i + 1 in claim_starts:
-                # The next drug's attribute precedes it in this gap; don't claim it here.
-                segment_end = min(segment_end, claim_starts[i + 1])
-            segment = line[segment_start:segment_end]
+        attributes = _compute_attributes(line, drug_matches)
 
+        for (entry, drug, drug_start, _drug_end), attrs in zip(drug_matches, attributes):
             has_context = _has_clinical_context(
                 line, tokens, starts[drug_start], len(drug.split(" "))
             )
 
-            logger.debug("drug match: %r at [%d, %d)", drug, segment_start, segment_end)
-            logger.debug("attribute window: %r", segment)
-
-            text_after_drug = line[drug_end:segment_end]
-
-            strength = preceding_strengths.get(i) or _forward_match(
-                _FORWARD_STRENGTH_RE, text_after_drug
-            )
-            logger.debug("strength: %s", strength or "not found")
-
-            dosage = preceding_dosages.get(i) or _forward_match(_FORWARD_DOSAGE_RE, text_after_drug)
-            logger.debug("dosage: %s", dosage or "not found")
-
-            route = preceding_routes.get(i) or _forward_match(_FORWARD_ROUTE_RE, text_after_drug)
-            logger.debug("route: %s", route or "not found")
-
-            frequency = _first_match(_FREQUENCY_RE, segment)
-            logger.debug("frequency: %s", frequency or "not found")
-
-            duration = _first_match(_DURATION_RE, segment)
-            logger.debug("duration: %s", duration or "not found")
-
             medications.append(
                 Medication(
                     drug=drug,
-                    strength=strength,
-                    dosage=dosage,
-                    route=route,
-                    frequency=frequency,
-                    duration=duration,
+                    strength=attrs.strength,
+                    dosage=attrs.dosage,
+                    route=attrs.route,
+                    frequency=attrs.frequency,
+                    duration=attrs.duration,
                     rxcui=entry.rxcui,
                     tty=entry.tty,
+                    expanded_ingredient=entry.expanded_ingredient,
                     has_context=has_context,
                     evidence=line,
                     start=line_start,

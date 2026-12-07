@@ -33,6 +33,10 @@ class Medication(BaseModel):
     # Not scored: these trace a match back to a vocabulary release, they are not predictions.
     rxcui: str | None = None
     tty: str | None = None
+    # Set only when `drug` is a curated clinical abbreviation (e.g. "mtx"): the ingredient
+    # name it stands for ("methotrexate"). Not scored: `drug` is still the grounded surface
+    # form; this is provenance for later use (e.g. display), not a second prediction.
+    expanded_ingredient: str | None = None
     # True if a dose, route, or medication verb appears near the match. Not scored: it's a
     # provenance signal the rules extractor records for every match, used only by callers
     # that want to be more conservative than extract() itself (e.g. weak-label training data).

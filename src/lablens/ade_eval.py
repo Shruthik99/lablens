@@ -301,19 +301,26 @@ def resolve_sample_size(sample_arg: str | None, extractor: str) -> int | None:
 
 
 def select_records(
-    all_records: list[dict[str, Any]], split_data: dict[str, Any], sample_size: int | None
+    all_records: list[dict[str, Any]],
+    split_data: dict[str, Any],
+    sample_size: int | None,
+    split: str = "test",
 ) -> tuple[list[dict[str, Any]], str]:
-    """sample_size=None means every test-split sentence; otherwise a fixed random sample
+    """sample_size=None means every sentence in `split`; otherwise a fixed random sample
     (SAMPLE_SEED) of that size, usable for any extractor -- e.g. "rules" and "t5" on the
     same --sample 300 draw the identical 300 sentences, since the draw depends only on the
-    test-split ids, the seed, and the size, never on which extractor is running."""
-    test_ids = set(split_data["test_ids"])
-    test_records = [r for r in all_records if r["id"] in test_ids]
+    split's ids, the seed, and the size, never on which extractor is running.
+
+    `split="dev"` is for development/error-analysis use only (ade_false_positives.py,
+    ade_dose_eval.py's dev pairs, and this function) -- test stays report-only, the one
+    nothing here tunes against."""
+    split_ids = set(split_data[f"{split}_ids"])
+    split_records = [r for r in all_records if r["id"] in split_ids]
     if sample_size is None:
-        return test_records, "test (full)"
-    n = min(sample_size, len(test_records))
-    sample = random.Random(SAMPLE_SEED).sample(test_records, n)
-    return sample, f"test (random {n}-sample)"
+        return split_records, f"{split} (full)"
+    n = min(sample_size, len(split_records))
+    sample = random.Random(SAMPLE_SEED).sample(split_records, n)
+    return sample, f"{split} (random {n}-sample)"
 
 
 def compute_sample_fingerprint(sentence_ids: list[int]) -> str:
@@ -482,6 +489,16 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         action="store_true",
         help="Log this run to MLflow (experiment 'ade-corpus-eval').",
     )
+    parser.add_argument(
+        "--split",
+        choices=["test", "dev"],
+        default="test",
+        help=(
+            "Which split to evaluate (default: test, report-only). 'dev' is for "
+            "development/error-analysis use only -- same convention as "
+            "ade_false_positives.py."
+        ),
+    )
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     sentences_path = args.data_dir / "sentences.jsonl"
@@ -490,7 +507,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     split_data = load_split(split_path)
 
     sample_size = resolve_sample_size(args.sample, args.extractor)
-    records, split_label = select_records(all_records, split_data, sample_size)
+    records, split_label = select_records(all_records, split_data, sample_size, args.split)
     fingerprint = compute_sample_fingerprint([r["id"] for r in records])
 
     if args.extractor == "llm":
