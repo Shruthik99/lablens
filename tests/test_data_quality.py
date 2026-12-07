@@ -1,5 +1,8 @@
 import json
 
+import pytest
+import yaml
+
 from lablens.data_quality import (
     _run_suite,
     build_ade_frame,
@@ -17,6 +20,7 @@ from lablens.data_quality import (
     compute_ade_quality_stats,
     compute_synthetic_quality_stats,
     compute_t5_quality_stats,
+    main,
 )
 from lablens.glaucoma_data import LABEL_FIELD_MAP
 
@@ -325,3 +329,187 @@ def test_compute_t5_quality_stats_counts_and_null_rate(tmp_path):
     assert stats["count"] == 3
     assert stats["null_rate"]["target_length"] == 1 / 3
     assert stats["share_with_medications"] == 0.5  # 1 of 2 parseable examples has a medication
+
+
+# --- --accept-baseline is per-dataset, never all-or-nothing by default ---------------
+
+
+def _write_full_fixture_set(tmp_path):
+    """Minimal valid files for all four datasets, so main() can build every frame
+    before reaching the --accept-baseline branch."""
+    t5_dir = tmp_path / "t5"
+    ade_dir = tmp_path / "ade"
+    glaucoma_dir = tmp_path / "glaucoma"
+    synthetic_dir = tmp_path / "synthetic"
+    for d in (t5_dir, ade_dir, glaucoma_dir, synthetic_dir):
+        d.mkdir()
+
+    _write_lines(t5_dir / "train.jsonl", [{"input": "note text", "target": "drug: metformin"}])
+    _write_lines(t5_dir / "val.jsonl", [{"input": "note text", "target": "none"}])
+    _write_lines(
+        ade_dir / "sentences.jsonl",
+        [{"id": 0, "text": "A reaction occurred.", "drugs": ["aspirin"], "dosages": []}],
+    )
+    _write_lines(
+        glaucoma_dir / "sentences_original.jsonl",
+        [{"source_line": 1, "text": "Latanoprost qhs OU.", "labels": [[0, 11, "DRUG"]]}],
+    )
+    _write_lines(
+        synthetic_dir / "documents_train.jsonl",
+        [
+            {
+                "doc_id": "synth-train-0000",
+                "family": "discharge_numbered_list",
+                "text": "Discharge Medications:\n1. Lisinopril 10 mg PO daily\n",
+                "medications": [{"drug": "Lisinopril"}],
+                "non_prescriptions": [],
+            }
+        ],
+    )
+    (synthetic_dir / "documents_test.jsonl").write_text("", encoding="utf-8")
+
+    return t5_dir, ade_dir, glaucoma_dir, synthetic_dir
+
+
+def _main_args(tmp_path, *extra):
+    t5_dir, ade_dir, glaucoma_dir, synthetic_dir = _write_full_fixture_set(tmp_path)
+    return [
+        "--t5-dir",
+        str(t5_dir),
+        "--ade-dir",
+        str(ade_dir),
+        "--glaucoma-dir",
+        str(glaucoma_dir),
+        "--synthetic-dir",
+        str(synthetic_dir),
+        "--stats-dir",
+        str(tmp_path / "stats"),
+        "--baseline-dir",
+        str(tmp_path / "baseline"),
+        *extra,
+    ]
+
+
+def test_accept_baseline_with_no_names_refuses_and_lists_choices(tmp_path, capsys):
+    args = _main_args(tmp_path, "--accept-baseline")
+
+    with pytest.raises(SystemExit) as excinfo:
+        main(args)
+
+    assert excinfo.value.code == 1
+    output = capsys.readouterr().out
+    assert "requires at least one dataset name" in output
+    assert "t5, ade, glaucoma, synthetic" in output
+    assert not (tmp_path / "baseline").exists()
+
+
+def test_accept_baseline_with_an_unknown_name_fails_with_a_clear_message(tmp_path, capsys):
+    args = _main_args(tmp_path, "--accept-baseline", "bogus")
+
+    with pytest.raises(SystemExit) as excinfo:
+        main(args)
+
+    assert excinfo.value.code == 1
+    output = capsys.readouterr().out
+    assert "unknown dataset(s)" in output
+    assert "bogus" in output
+    assert "t5, ade, glaucoma, synthetic" in output
+    assert not (tmp_path / "baseline").exists()
+
+
+def test_accept_baseline_writes_only_the_named_datasets(tmp_path):
+    baseline_dir = tmp_path / "baseline"
+    args = _main_args(tmp_path, "--accept-baseline", "synthetic")
+
+    main(args)
+
+    assert (baseline_dir / "synthetic_baseline.json").exists()
+    assert not (baseline_dir / "t5_baseline.json").exists()
+    assert not (baseline_dir / "ade_baseline.json").exists()
+    assert not (baseline_dir / "glaucoma_baseline.json").exists()
+
+
+def test_accept_baseline_with_multiple_names_writes_exactly_those(tmp_path):
+    baseline_dir = tmp_path / "baseline"
+    args = _main_args(tmp_path, "--accept-baseline", "t5", "ade")
+
+    main(args)
+
+    assert (baseline_dir / "t5_baseline.json").exists()
+    assert (baseline_dir / "ade_baseline.json").exists()
+    assert not (baseline_dir / "glaucoma_baseline.json").exists()
+    assert not (baseline_dir / "synthetic_baseline.json").exists()
+
+
+def test_accept_baseline_does_not_overwrite_an_unrelated_committed_baseline(tmp_path):
+    baseline_dir = tmp_path / "baseline"
+    baseline_dir.mkdir()
+    sentinel = json.dumps({"count": 999999})
+    (baseline_dir / "t5_baseline.json").write_text(sentinel, encoding="utf-8")
+
+    args = _main_args(tmp_path, "--accept-baseline", "synthetic")
+    main(args)
+
+    assert (baseline_dir / "t5_baseline.json").read_text(encoding="utf-8") == sentinel
+
+
+def test_omitting_accept_baseline_entirely_runs_the_normal_check_path(tmp_path):
+    # args.accept_baseline is None (flag not given), not [] (flag given, no names) --
+    # these must be distinguishable so a normal run never touches any baseline file.
+    params_path = tmp_path / "params.yaml"
+    params_path.write_text(
+        yaml.safe_dump(
+            {
+                "data_quality": {
+                    "result_format": "BASIC",
+                    "t5": {
+                        "input_length_min": 0,
+                        "input_length_max": 10_000,
+                        "target_length_min": 0,
+                        "target_length_max": 10_000,
+                        "n_medications_min": 0,
+                        "n_medications_max": 100,
+                    },
+                    "ade": {
+                        "text_length_min": 0,
+                        "text_length_max": 10_000,
+                        "n_drugs_max": 100,
+                        "n_dosages_max": 100,
+                    },
+                    "glaucoma": {
+                        "text_length_min": 0,
+                        "text_length_max": 10_000,
+                        "n_labels_max": 100,
+                        "max_span_length": 10_000,
+                    },
+                    "synthetic": {
+                        "text_length_min": 0,
+                        "text_length_max": 10_000,
+                        "n_medications_max": 100,
+                        "n_non_prescriptions_max": 100,
+                        "n_distinct_drugs_max": 100,
+                    },
+                    "drift": {
+                        "count_rel_tol": 1.0,
+                        "length_quantile_abs_tol": 10_000,
+                        "share_abs_tol": 1.0,
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    baseline_dir = tmp_path / "baseline"
+    # Explicit --out, under tmp_path: the default is "reports/data_quality/
+    # data_quality_report.json" relative to cwd, which would otherwise write into the
+    # real repo during a test run.
+    args = _main_args(
+        tmp_path, "--params-path", str(params_path), "--out", str(tmp_path / "report.json")
+    )
+
+    try:
+        main(args)
+    except SystemExit:
+        pass  # a missing baseline is itself reported as a violation -> exit(1); fine here
+
+    assert not baseline_dir.exists()
