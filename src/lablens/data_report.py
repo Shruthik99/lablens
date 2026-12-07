@@ -4,6 +4,7 @@ reports/data_quality/data_quality_report.json purely to force the DVC `validate`
 `data_quality` stages to run first; this stage does not re-check content itself.
 
 Runnable as: python -m lablens.data_report [--t5-dir data/t5] [--ade-dir data/ade]
+    [--glaucoma-dir data/glaucoma] [--synthetic-dir data/synthetic]
     [--ade-revision <sha>] [--notes-revision <sha>] [--out reports/data_report.json]
 """
 
@@ -97,11 +98,50 @@ def compute_glaucoma_stats(original_path: Path, deduplicated_path: Path) -> dict
     }
 
 
+def compute_synthetic_stats(
+    train_path: Path, test_path: Path, invariance_path: Path, manifest_path: Path
+) -> dict[str, Any]:
+    """Counts-only summary of the generated synthetic documents (assumes `validate`
+    already ran; skips anything unparseable silently). No document text appears in the
+    output."""
+    train = load_jsonl(train_path)
+    test = load_jsonl(test_path)
+    invariance = load_jsonl(invariance_path)
+
+    def _counts(docs: list[dict[str, Any]]) -> dict[str, Any]:
+        by_family: dict[str, int] = {}
+        for doc in docs:
+            by_family[doc["family"]] = by_family.get(doc["family"], 0) + 1
+        return {
+            "documents": len(docs),
+            "total_medications": sum(len(d.get("medications", [])) for d in docs),
+            "total_non_prescriptions": sum(len(d.get("non_prescriptions", [])) for d in docs),
+            "by_family": dict(sorted(by_family.items())),
+        }
+
+    manifest: dict[str, Any] = {}
+    if manifest_path.exists():
+        with open(manifest_path, encoding="utf-8") as f:
+            manifest = json.load(f)
+
+    return {
+        "train": _counts(train),
+        "test": _counts(test),
+        "invariance": {
+            "documents": len(invariance),
+            "groups": len({d["invariance_group"] for d in invariance}),
+        },
+        "seed": manifest.get("seed"),
+        "pool_sha256": manifest.get("pool_sha256"),
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Summarize generated ADE and T5 data.")
     parser.add_argument("--t5-dir", type=Path, default=Path("data/t5"))
     parser.add_argument("--ade-dir", type=Path, default=Path("data/ade"))
     parser.add_argument("--glaucoma-dir", type=Path, default=Path("data/glaucoma"))
+    parser.add_argument("--synthetic-dir", type=Path, default=Path("data/synthetic"))
     parser.add_argument("--ade-revision", default=ADE_REVISION)
     parser.add_argument("--notes-revision", default=NOTES_REVISION)
     parser.add_argument("--glaucoma-repo", default=GLAUCOMA_REPO)
@@ -115,6 +155,12 @@ def main(argv: list[str] | None = None) -> None:
         "glaucoma": compute_glaucoma_stats(
             args.glaucoma_dir / "sentences_original.jsonl",
             args.glaucoma_dir / "sentences_deduplicated.jsonl",
+        ),
+        "synthetic": compute_synthetic_stats(
+            args.synthetic_dir / "documents_train.jsonl",
+            args.synthetic_dir / "documents_test.jsonl",
+            args.synthetic_dir / "invariance.jsonl",
+            args.synthetic_dir / "manifest.json",
         ),
         "hf_revisions": {
             "ade_corpus_v2": args.ade_revision,

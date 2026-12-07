@@ -8,10 +8,14 @@ from lablens.data_quality import (
     build_glaucoma_label_frame,
     build_glaucoma_label_suite,
     build_glaucoma_suite,
+    build_synthetic_frame,
+    build_synthetic_suite,
     build_t5_frame,
     build_t5_suite,
+    compare_synthetic_stats,
     compare_t5_stats,
     compute_ade_quality_stats,
+    compute_synthetic_quality_stats,
     compute_t5_quality_stats,
 )
 from lablens.glaucoma_data import LABEL_FIELD_MAP
@@ -41,9 +45,48 @@ GLAUCOMA_THRESHOLDS = {
     "n_labels_max": 5,
     "max_span_length": 100,
 }
+SYNTHETIC_THRESHOLDS = {
+    "text_length_min": 1,
+    "text_length_max": 1000,
+    "n_medications_max": 10,
+    "n_non_prescriptions_max": 10,
+    "n_distinct_drugs_max": 10,
+}
 
 
 # --- passing case ---------------------------------------------------------------
+
+
+def test_synthetic_suite_passes_for_well_formed_documents(tmp_path):
+    path = tmp_path / "documents_train.jsonl"
+    _write_lines(
+        path,
+        [
+            {
+                "doc_id": "synth-train-0000",
+                "family": "discharge_numbered_list",
+                "text": "Discharge Medications:\n1. Lisinopril 10 mg PO daily\n",
+                "medications": [{"drug": "Lisinopril"}],
+                "non_prescriptions": [],
+            },
+            {
+                "doc_id": "synth-train-0001",
+                "family": "narrative_plan",
+                "text": "The patient will continue atorvastatin 40 mg PO daily.\n",
+                "medications": [{"drug": "atorvastatin"}],
+                "non_prescriptions": [],
+            },
+        ],
+    )
+    empty_test_path = tmp_path / "documents_test.jsonl"
+    empty_test_path.write_text("", encoding="utf-8")
+
+    df = build_synthetic_frame(path, empty_test_path)
+    result = _run_suite(
+        df, build_synthetic_suite(SYNTHETIC_THRESHOLDS), asset_name="synthetic_pass_test"
+    )
+
+    assert result.success is True
 
 
 def test_t5_suite_passes_for_well_formed_examples(tmp_path):
@@ -193,6 +236,24 @@ def test_compare_t5_stats_flags_count_and_share_drift_beyond_tolerance():
     assert not any("input_length" in v for v in violations)  # within tolerance
 
 
+def test_compare_synthetic_stats_flags_count_drift_beyond_tolerance():
+    baseline = {"count": 200, "length": {"text_length": {"p50": 100.0}}}
+    current = {"count": 100, "length": {"text_length": {"p50": 100.0}}}  # 50% drop
+    tolerances = {"count_rel_tol": 0.1, "length_quantile_abs_tol": 5}
+
+    violations = compare_synthetic_stats(current, baseline, tolerances)
+
+    assert any("synthetic.count" in v for v in violations)
+
+
+def test_compare_synthetic_stats_passes_within_tolerance():
+    baseline = {"count": 200, "length": {"text_length": {"p50": 100.0}}}
+    current = dict(baseline)
+    tolerances = {"count_rel_tol": 0.1, "length_quantile_abs_tol": 5}
+
+    assert compare_synthetic_stats(current, baseline, tolerances) == []
+
+
 def test_compare_t5_stats_passes_within_tolerance():
     baseline = {
         "count": 100,
@@ -218,6 +279,30 @@ def test_compute_ade_quality_stats_never_contains_sentence_text(tmp_path):
 
     df = build_ade_frame(path)
     stats = compute_ade_quality_stats(df)
+
+    assert marker not in json.dumps(stats)
+
+
+def test_compute_synthetic_quality_stats_never_contains_document_text(tmp_path):
+    path = tmp_path / "documents_train.jsonl"
+    marker = "UNIQUE_MARKER_TOKEN_DO_NOT_LEAK"
+    _write_lines(
+        path,
+        [
+            {
+                "doc_id": "synth-train-0000",
+                "family": "discharge_numbered_list",
+                "text": marker,
+                "medications": [{"drug": "aspirin"}],
+                "non_prescriptions": [],
+            }
+        ],
+    )
+    empty_test_path = tmp_path / "documents_test.jsonl"
+    empty_test_path.write_text("", encoding="utf-8")
+
+    df = build_synthetic_frame(path, empty_test_path)
+    stats = compute_synthetic_quality_stats(df)
 
     assert marker not in json.dumps(stats)
 

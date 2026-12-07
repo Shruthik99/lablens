@@ -1,6 +1,6 @@
 import json
 
-from lablens.data_report import compute_glaucoma_stats
+from lablens.data_report import compute_glaucoma_stats, compute_synthetic_stats
 
 
 def _write_lines(path, records):
@@ -70,3 +70,53 @@ def test_compute_glaucoma_stats_counts_duplicate_and_conflict_groups(tmp_path):
     assert stats["deduplicated_total"] == 3
     assert stats["duplicate_groups_collapsed"] == 1
     assert stats["conflicting_groups"] == 1
+
+
+def test_compute_synthetic_stats_counts_documents_and_reads_the_manifest(tmp_path):
+    train = tmp_path / "documents_train.jsonl"
+    test = tmp_path / "documents_test.jsonl"
+    invariance = tmp_path / "invariance.jsonl"
+    manifest = tmp_path / "manifest.json"
+    _write_lines(
+        train,
+        [
+            {
+                "family": "discharge_numbered_list",
+                "medications": [{"drug": "aspirin"}],
+                "non_prescriptions": [],
+            }
+        ],
+    )
+    _write_lines(
+        test,
+        [{"family": "soap_plan", "medications": [], "non_prescriptions": [{"kind": "allergy"}]}],
+    )
+    _write_lines(
+        invariance,
+        [
+            {
+                "invariance_group": "synth-invariance-0000",
+                "medications": [],
+                "non_prescriptions": [],
+            },
+            {
+                "invariance_group": "synth-invariance-0000",
+                "medications": [],
+                "non_prescriptions": [],
+            },
+        ],
+    )
+    manifest.write_text(json.dumps({"seed": 42, "pool_sha256": "abc123"}), encoding="utf-8")
+
+    stats = compute_synthetic_stats(train, test, invariance, manifest)
+
+    assert stats["train"] == {
+        "documents": 1,
+        "total_medications": 1,
+        "total_non_prescriptions": 0,
+        "by_family": {"discharge_numbered_list": 1},
+    }
+    assert stats["test"]["total_non_prescriptions"] == 1
+    assert stats["invariance"] == {"documents": 2, "groups": 1}
+    assert stats["seed"] == 42
+    assert stats["pool_sha256"] == "abc123"

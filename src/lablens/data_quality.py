@@ -1,6 +1,6 @@
 """Great Expectations-based statistical/schema validation and drift detection for T5,
-ADE, and glaucoma data, run as the `data_quality` DVC stage after `validate` (structural
-checks only; see validate_data.py) and before `data_report`.
+ADE, glaucoma, and synthetic data, run as the `data_quality` DVC stage after `validate`
+(structural checks only; see validate_data.py) and before `data_report`.
 
 Only derived scalar columns (lengths, counts) are ever handed to GX or written to
 reports/ -- raw 'text'/'input'/'target'/label text never appears in any DataFrame, log
@@ -27,7 +27,7 @@ stage's exit code, which fires the existing Slack alert (lablens.alerts, wired
 generically via the DAG's default_args) the same way validate_data.py already does.
 
 Runnable as: python -m lablens.data_quality [--t5-dir data/t5] [--ade-dir data/ade]
-    [--glaucoma-dir data/glaucoma] [--params-path params.yaml]
+    [--glaucoma-dir data/glaucoma] [--synthetic-dir data/synthetic] [--params-path params.yaml]
     [--out reports/data_quality/data_quality_report.json]
     [--stats-dir reports/data_quality/stats] [--baseline-dir reports/data_quality/baseline]
     [--accept-baseline]
@@ -164,6 +164,34 @@ def build_glaucoma_label_frame(original_path: Path) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["label_name", "span_length", "source_line"])
 
 
+def build_synthetic_frame(train_path: Path, test_path: Path) -> pd.DataFrame:
+    """One row per synthetic document (train+test combined, matching the t5 frame's
+    train+val convention -- invariance.jsonl is deliberately excluded: it's a fixed-
+    size robustness set, not part of the generated-volume distribution these stats
+    track). Columns: text_length, n_medications, n_non_prescriptions, n_distinct_drugs."""
+    rows = []
+    for record in _load_jsonl(train_path) + _load_jsonl(test_path):
+        text_value = record.get("text")
+        medications = record.get("medications")
+        non_prescriptions = record.get("non_prescriptions")
+        n_distinct_drugs = None
+        if isinstance(medications, list):
+            n_distinct_drugs = len({m.get("drug") for m in medications if isinstance(m, dict)})
+        rows.append(
+            {
+                "text_length": len(text_value) if isinstance(text_value, str) else None,
+                "n_medications": len(medications) if isinstance(medications, list) else None,
+                "n_non_prescriptions": (
+                    len(non_prescriptions) if isinstance(non_prescriptions, list) else None
+                ),
+                "n_distinct_drugs": n_distinct_drugs,
+            }
+        )
+    return pd.DataFrame(
+        rows, columns=["text_length", "n_medications", "n_non_prescriptions", "n_distinct_drugs"]
+    )
+
+
 # --- Suite builders: pure, parameterized by thresholds (never read params.yaml
 # directly), so they stay unit-testable with tiny synthetic thresholds. -------------
 
@@ -280,6 +308,46 @@ def build_glaucoma_label_suite(
             column="span_length",
             min_value=1,
             max_value=thresholds["max_span_length"],
+        )
+    )
+    return suite
+
+
+def build_synthetic_suite(thresholds: dict[str, float], context: Any = None) -> gx.ExpectationSuite:
+    _resolve_context(context)
+    suite = gx.ExpectationSuite(name="synthetic_suite")
+    for column in ("text_length", "n_medications", "n_non_prescriptions", "n_distinct_drugs"):
+        suite.add_expectation(gxe.ExpectColumnValuesToNotBeNull(column=column))
+    suite.add_expectation(
+        gxe.ExpectColumnValuesToBeBetween(
+            column="text_length",
+            min_value=thresholds["text_length_min"],
+            max_value=thresholds["text_length_max"],
+        )
+    )
+    suite.add_expectation(
+        gxe.ExpectColumnValuesToBeBetween(
+            # min_value is hardcoded 0, not threshold-driven: every renderer in
+            # synthetic_templates.py emits at least one medication, unlike t5's
+            # n_medications (where a "none" target is legitimately 0) -- matches the
+            # ade/glaucoma suites' n_drugs/n_labels convention below.
+            column="n_medications",
+            min_value=0,
+            max_value=thresholds["n_medications_max"],
+        )
+    )
+    suite.add_expectation(
+        gxe.ExpectColumnValuesToBeBetween(
+            column="n_non_prescriptions",
+            min_value=0,
+            max_value=thresholds["n_non_prescriptions_max"],
+        )
+    )
+    suite.add_expectation(
+        gxe.ExpectColumnValuesToBeBetween(
+            column="n_distinct_drugs",
+            min_value=0,
+            max_value=thresholds["n_distinct_drugs_max"],
         )
     )
     return suite
@@ -404,6 +472,19 @@ def compute_glaucoma_quality_stats(
     }
 
 
+def compute_synthetic_quality_stats(df: pd.DataFrame) -> dict[str, Any]:
+    return {
+        "count": len(df),
+        "null_rate": _null_rates(
+            df, ("text_length", "n_medications", "n_non_prescriptions", "n_distinct_drugs")
+        ),
+        "length": {"text_length": _quantiles(df["text_length"])},
+        "n_medications": _quantiles(df["n_medications"]),
+        "n_non_prescriptions": _quantiles(df["n_non_prescriptions"]),
+        "n_distinct_drugs": _quantiles(df["n_distinct_drugs"]),
+    }
+
+
 # --- Drift comparison: current stats vs. committed baseline, given tolerances -------
 # Pure functions over plain dicts -- directly unit-testable without JSONL/GX.
 
@@ -512,6 +593,27 @@ def compare_glaucoma_stats(
     return violations
 
 
+def compare_synthetic_stats(
+    current: dict[str, Any], baseline: dict[str, Any], tolerances: dict[str, float]
+) -> list[str]:
+    violations: list[str] = []
+    _check_relative_drift(
+        violations,
+        "synthetic.count",
+        current["count"],
+        baseline["count"],
+        tolerances["count_rel_tol"],
+    )
+    _check_absolute_drift(
+        violations,
+        "synthetic.length.text_length.p50",
+        current["length"]["text_length"]["p50"],
+        baseline["length"]["text_length"]["p50"],
+        tolerances["length_quantile_abs_tol"],
+    )
+    return violations
+
+
 # --- CLI -----------------------------------------------------------------------------
 
 
@@ -533,6 +635,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--t5-dir", type=Path, default=Path("data/t5"))
     parser.add_argument("--ade-dir", type=Path, default=Path("data/ade"))
     parser.add_argument("--glaucoma-dir", type=Path, default=Path("data/glaucoma"))
+    parser.add_argument("--synthetic-dir", type=Path, default=Path("data/synthetic"))
     parser.add_argument("--params-path", type=Path, default=Path("params.yaml"))
     parser.add_argument(
         "--out", type=Path, default=Path("reports/data_quality/data_quality_report.json")
@@ -553,14 +656,19 @@ def main(argv: list[str] | None = None) -> None:
     ade_df = build_ade_frame(args.ade_dir / "sentences.jsonl")
     glaucoma_df = build_glaucoma_frame(args.glaucoma_dir / "sentences_original.jsonl")
     glaucoma_label_df = build_glaucoma_label_frame(args.glaucoma_dir / "sentences_original.jsonl")
+    synthetic_df = build_synthetic_frame(
+        args.synthetic_dir / "documents_train.jsonl", args.synthetic_dir / "documents_test.jsonl"
+    )
 
     t5_stats = compute_t5_quality_stats(t5_df)
     ade_stats = compute_ade_quality_stats(ade_df)
     glaucoma_stats = compute_glaucoma_quality_stats(glaucoma_df, glaucoma_label_df)
+    synthetic_stats = compute_synthetic_quality_stats(synthetic_df)
 
     _write_json(args.stats_dir / "t5_stats.json", t5_stats)
     _write_json(args.stats_dir / "ade_stats.json", ade_stats)
     _write_json(args.stats_dir / "glaucoma_stats.json", glaucoma_stats)
+    _write_json(args.stats_dir / "synthetic_stats.json", synthetic_stats)
 
     if args.accept_baseline:
         # Deliberately short-circuits before any threshold/params.yaml parsing --
@@ -568,6 +676,7 @@ def main(argv: list[str] | None = None) -> None:
         _write_json(args.baseline_dir / "t5_baseline.json", t5_stats)
         _write_json(args.baseline_dir / "ade_baseline.json", ade_stats)
         _write_json(args.baseline_dir / "glaucoma_baseline.json", glaucoma_stats)
+        _write_json(args.baseline_dir / "synthetic_baseline.json", synthetic_stats)
         print(f"Accepted current stats as new baseline in {args.baseline_dir}")
         return
 
@@ -594,6 +703,12 @@ def main(argv: list[str] | None = None) -> None:
             asset_name="glaucoma_sentence",
             context=context,
         ),
+        "synthetic": _run_suite(
+            synthetic_df,
+            build_synthetic_suite(config["synthetic"], context=context),
+            asset_name="synthetic",
+            context=context,
+        ),
     }
     if len(glaucoma_label_df):
         suite_results["glaucoma_label"] = _run_suite(
@@ -613,6 +728,7 @@ def main(argv: list[str] | None = None) -> None:
         "t5": args.baseline_dir / "t5_baseline.json",
         "ade": args.baseline_dir / "ade_baseline.json",
         "glaucoma": args.baseline_dir / "glaucoma_baseline.json",
+        "synthetic": args.baseline_dir / "synthetic_baseline.json",
     }
     baseline: dict[str, Any] = {}
     for name, path in baseline_paths.items():
@@ -630,6 +746,10 @@ def main(argv: list[str] | None = None) -> None:
         violations += compare_ade_stats(ade_stats, baseline["ade"], config["drift"])
     if "glaucoma" in baseline:
         violations += compare_glaucoma_stats(glaucoma_stats, baseline["glaucoma"], config["drift"])
+    if "synthetic" in baseline:
+        violations += compare_synthetic_stats(
+            synthetic_stats, baseline["synthetic"], config["drift"]
+        )
 
     report = {
         "ok": not violations,

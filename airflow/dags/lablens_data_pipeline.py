@@ -1,11 +1,12 @@
 """Weekly DAG that runs the Lab Lens DVC data pipeline and pushes results.
 
-Mirrors the dependency graph in dvc.yaml: ade_data, prepare_t5, and glaucoma_data don't
-depend on each other or on one another's outputs, all three feed validate (which depends
-on all three stages' outputs), validate feeds data_quality (GX-based statistical checks
-and drift detection, see lablens/data_quality.py), and data_quality feeds data_report
-(which depends on both reports). A failure anywhere stops everything downstream via
-Airflow's default all_success trigger rule -- no special config needed.
+Mirrors the dependency graph in dvc.yaml: ade_data, prepare_t5, glaucoma_data, and
+synthetic_data don't depend on each other or on one another's outputs, all four feed
+validate (which depends on all four stages' outputs), validate feeds data_quality
+(GX-based statistical checks and drift detection, see lablens/data_quality.py), and
+data_quality feeds data_report (which depends on both reports). A failure anywhere
+stops everything downstream via Airflow's default all_success trigger rule -- no
+special config needed.
 
 Every DVC task runs `dvc repro --single-item`, reproducing only its own named stage rather
 than also re-walking and re-running its upstream stages: Airflow's task order above already
@@ -82,6 +83,10 @@ with DAG(
         task_id="glaucoma_data",
         bash_command=f"cd {REPO_DIR} && dvc repro {_dvc_repro_flags} glaucoma_data",
     )
+    synthetic_data = BashOperator(
+        task_id="synthetic_data",
+        bash_command=f"cd {REPO_DIR} && dvc repro {_dvc_repro_flags} synthetic_data",
+    )
     validate = BashOperator(
         task_id="validate",
         bash_command=f"cd {REPO_DIR} && dvc repro {_dvc_repro_flags} validate",
@@ -106,7 +111,7 @@ with DAG(
     )
 
     (
-        [ade_data, prepare_t5, glaucoma_data]
+        [ade_data, prepare_t5, glaucoma_data, synthetic_data]
         >> validate
         >> data_quality
         >> data_report

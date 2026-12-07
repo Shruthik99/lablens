@@ -34,6 +34,7 @@ def test_dag_has_expected_task_ids():
         "ade_data",
         "prepare_t5",
         "glaucoma_data",
+        "synthetic_data",
         "validate",
         "data_quality",
         "data_report",
@@ -48,6 +49,7 @@ def test_dag_task_dependencies():
         "ade_data",
         "prepare_t5",
         "glaucoma_data",
+        "synthetic_data",
     }
     assert dag.get_task("data_quality").upstream_task_ids == {"validate"}
     assert dag.get_task("data_report").upstream_task_ids == {"data_quality"}
@@ -56,6 +58,7 @@ def test_dag_task_dependencies():
     assert dag.get_task("ade_data").downstream_task_ids == {"validate"}
     assert dag.get_task("prepare_t5").downstream_task_ids == {"validate"}
     assert dag.get_task("glaucoma_data").downstream_task_ids == {"validate"}
+    assert dag.get_task("synthetic_data").downstream_task_ids == {"validate"}
     assert dag.get_task("validate").downstream_task_ids == {"data_quality"}
     assert dag.get_task("data_quality").downstream_task_ids == {"data_report"}
 
@@ -76,6 +79,7 @@ _DVC_REPRO_TASK_IDS = (
     "ade_data",
     "prepare_t5",
     "glaucoma_data",
+    "synthetic_data",
     "validate",
     "data_quality",
     "data_report",

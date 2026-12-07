@@ -99,7 +99,8 @@ stages:
       size: 109211
   validate:
     cmd: python -m lablens.validate_data --t5-dir data/t5 --ade-dir data/ade 
-      --glaucoma-dir data/glaucoma --out reports/validation_report.json
+      --glaucoma-dir data/glaucoma --synthetic-dir data/synthetic --out 
+      reports/validation_report.json
     deps:
     - path: data/ade/sentences.jsonl
       hash: md5
@@ -117,6 +118,22 @@ stages:
       hash: md5
       md5: a06565c700f1024441f55d826d8340f0
       size: 789923
+    - path: data/synthetic/documents_test.jsonl
+      hash: md5
+      md5: ce486a5112c39ece59dc1deb8aa849dc
+      size: 259320
+    - path: data/synthetic/documents_train.jsonl
+      hash: md5
+      md5: 99c405a595954e811bfbf48ffad3abfa
+      size: 388909
+    - path: data/synthetic/invariance.jsonl
+      hash: md5
+      md5: b911f1c21588c47bd983a00fa3f4687e
+      size: 201741
+    - path: data/synthetic/manifest.json
+      hash: md5
+      md5: 05d6ef94d896ffc123c66157bd47d58f
+      size: 820
     - path: data/t5/train.jsonl
       hash: md5
       md5: beb1e9c9833a9021f18f453a7462f93d
@@ -131,8 +148,8 @@ stages:
       size: 2605
     - path: src/lablens/validate_data.py
       hash: md5
-      md5: 844a60049af97a0211ce8d1c57821e78
-      size: 8534
+      md5: 31c5536806a97a440b6b1f1f89f6f077
+      size: 16369
     outs:
     - path: reports/validation_report.json
       hash: md5
@@ -140,7 +157,7 @@ stages:
       size: 36
   data_report:
     cmd: python -m lablens.data_report --t5-dir data/t5 --ade-dir data/ade 
-      --glaucoma-dir data/glaucoma --ade-revision 
+      --glaucoma-dir data/glaucoma --synthetic-dir data/synthetic --ade-revision
       4ba01c71687dd7c996597042449448ea312126cf --notes-revision 
       c1cb55e3fb2a08bef749c0de59500ef97ca582b6 --glaucoma-repo 
       jche253/Glaucoma_Med_Dataset --glaucoma-revision 
@@ -158,6 +175,22 @@ stages:
       hash: md5
       md5: a06565c700f1024441f55d826d8340f0
       size: 789923
+    - path: data/synthetic/documents_test.jsonl
+      hash: md5
+      md5: ce486a5112c39ece59dc1deb8aa849dc
+      size: 259320
+    - path: data/synthetic/documents_train.jsonl
+      hash: md5
+      md5: 99c405a595954e811bfbf48ffad3abfa
+      size: 388909
+    - path: data/synthetic/invariance.jsonl
+      hash: md5
+      md5: b911f1c21588c47bd983a00fa3f4687e
+      size: 201741
+    - path: data/synthetic/manifest.json
+      hash: md5
+      md5: 05d6ef94d896ffc123c66157bd47d58f
+      size: 820
     - path: data/t5/train.jsonl
       hash: md5
       md5: beb1e9c9833a9021f18f453a7462f93d
@@ -168,16 +201,16 @@ stages:
       size: 109211
     - path: reports/data_quality/data_quality_report.json
       hash: md5
-      md5: 4ce5dd515e9a1fcaa7ace4713e923bc1
-      size: 165
+      md5: 824ac9c7b804b2837ffbc816c7976aae
+      size: 188
     - path: reports/validation_report.json
       hash: md5
       md5: 358bc8b473316eae89e171a74f354231
       size: 36
     - path: src/lablens/data_report.py
       hash: md5
-      md5: db2df3d1896cba90931505666965ad32
-      size: 5745
+      md5: f67b707351964982001a0924ff7663cb
+      size: 7637
     - path: src/lablens/t5_format.py
       hash: md5
       md5: d8f865fcf6436863205cf43bf3faf800
@@ -192,8 +225,8 @@ stages:
     outs:
     - path: reports/data_report.json
       hash: md5
-      md5: 0a650089e7296a75fc8afe40bb79cca3
-      size: 1282
+      md5: af97a18d556e45415532d9ff5059c9ff
+      size: 2024
   glaucoma_data:
     cmd: python -m lablens.glaucoma_data --out data/glaucoma --repo 
       jche253/Glaucoma_Med_Dataset --revision 
@@ -227,9 +260,10 @@ stages:
       size: 2788
   data_quality:
     cmd: python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade 
-      --glaucoma-dir data/glaucoma --params-path params.yaml --out 
-      reports/data_quality/data_quality_report.json --stats-dir 
-      reports/data_quality/stats --baseline-dir reports/data_quality/baseline
+      --glaucoma-dir data/glaucoma --synthetic-dir data/synthetic --params-path 
+      params.yaml --out reports/data_quality/data_quality_report.json 
+      --stats-dir reports/data_quality/stats --baseline-dir 
+      reports/data_quality/baseline
     deps:
     - path: data/ade/sentences.jsonl
       hash: md5
@@ -239,6 +273,14 @@ stages:
       hash: md5
       md5: a06565c700f1024441f55d826d8340f0
       size: 789923
+    - path: data/synthetic/documents_test.jsonl
+      hash: md5
+      md5: ce486a5112c39ece59dc1deb8aa849dc
+      size: 259320
+    - path: data/synthetic/documents_train.jsonl
+      hash: md5
+      md5: 99c405a595954e811bfbf48ffad3abfa
+      size: 388909
     - path: data/t5/train.jsonl
       hash: md5
       md5: beb1e9c9833a9021f18f453a7462f93d
@@ -255,6 +297,10 @@ stages:
       hash: md5
       md5: 3318ee277dd3324994a81d6aee449e9b
       size: 1192
+    - path: reports/data_quality/baseline/synthetic_baseline.json
+      hash: md5
+      md5: d688ab797cb75dfe10e800b43cb830bb
+      size: 704
     - path: reports/data_quality/baseline/t5_baseline.json
       hash: md5
       md5: df2cd3b27dd7a74bfc747b530f7e3264
@@ -265,8 +311,8 @@ stages:
       size: 36
     - path: src/lablens/data_quality.py
       hash: md5
-      md5: 1b310784a79bb03e691d10a2146190f4
-      size: 27587
+      md5: b5f1f4d02be1bb9859e6cfed07f86c09
+      size: 32700
     - path: src/lablens/glaucoma_data.py
       hash: md5
       md5: 03c0d640dd4489e6f87b35ff9bf56cb2
@@ -277,8 +323,8 @@ stages:
       size: 2605
     - path: src/lablens/validate_data.py
       hash: md5
-      md5: 844a60049af97a0211ce8d1c57821e78
-      size: 8534
+      md5: 31c5536806a97a440b6b1f1f89f6f077
+      size: 16369
     params:
       params.yaml:
         data_quality.ade:
@@ -296,6 +342,12 @@ stages:
           n_labels_max: 22
           max_span_length: 44
         data_quality.result_format: BASIC
+        data_quality.synthetic:
+          text_length_min: 63
+          text_length_max: 428
+          n_medications_max: 8
+          n_non_prescriptions_max: 4
+          n_distinct_drugs_max: 7
         data_quality.t5:
           input_length_min: 1518
           input_length_max: 2704
@@ -306,8 +358,8 @@ stages:
     outs:
     - path: reports/data_quality/data_quality_report.json
       hash: md5
-      md5: 4ce5dd515e9a1fcaa7ace4713e923bc1
-      size: 165
+      md5: 824ac9c7b804b2837ffbc816c7976aae
+      size: 188
     - path: reports/data_quality/stats/ade_stats.json
       hash: md5
       md5: 0e9a945123b10330185f6ac02829e036
@@ -316,7 +368,63 @@ stages:
       hash: md5
       md5: 3318ee277dd3324994a81d6aee449e9b
       size: 1192
+    - path: reports/data_quality/stats/synthetic_stats.json
+      hash: md5
+      md5: d688ab797cb75dfe10e800b43cb830bb
+      size: 704
     - path: reports/data_quality/stats/t5_stats.json
       hash: md5
       md5: f1572cd64133f183e64c2e94e1ed7985
       size: 647
+  synthetic_data:
+    cmd: python -m lablens.synthetic_data --out data/synthetic --seed 42 
+      --n-train-documents 200 --n-test-documents 120 --invariance-base-documents
+      20 --params-path params.yaml --quality-report 
+      reports/synthetic_quality_report.json
+    deps:
+    - path: src/lablens/schema.py
+      hash: md5
+      md5: 89d69f393bc9279e341983541863ea18
+      size: 1645
+    - path: src/lablens/synthetic_data.py
+      hash: md5
+      md5: 7652d0b4ac6a32d5983af6654f75b85b
+      size: 46012
+    - path: src/lablens/synthetic_templates.py
+      hash: md5
+      md5: 1c5d29c8a1a94e3bc5a4721297b6f0a9
+      size: 31853
+    params:
+      params.yaml:
+        synthetic.invariance.ages:
+        - 34
+        - 67
+        - 81
+        synthetic.invariance.n_base_documents: 20
+        synthetic.invariance.sexes:
+        - female
+        - male
+        synthetic.n_test_documents: 120
+        synthetic.n_train_documents: 200
+        synthetic.seed: 42
+    outs:
+    - path: data/synthetic/documents_test.jsonl
+      hash: md5
+      md5: ce486a5112c39ece59dc1deb8aa849dc
+      size: 259320
+    - path: data/synthetic/documents_train.jsonl
+      hash: md5
+      md5: 99c405a595954e811bfbf48ffad3abfa
+      size: 388909
+    - path: data/synthetic/invariance.jsonl
+      hash: md5
+      md5: b911f1c21588c47bd983a00fa3f4687e
+      size: 201741
+    - path: data/synthetic/manifest.json
+      hash: md5
+      md5: 05d6ef94d896ffc123c66157bd47d58f
+      size: 820
+    - path: reports/synthetic_quality_report.json
+      hash: md5
+      md5: a957cd16966511bd1a62cde22722df71
+      size: 1569
