@@ -6,6 +6,14 @@ on all three stages' outputs), validate feeds data_quality (GX-based statistical
 and drift detection, see lablens/data_quality.py), and data_quality feeds data_report
 (which depends on both reports). A failure anywhere stops everything downstream via
 Airflow's default all_success trigger rule -- no special config needed.
+
+Every DVC task runs `dvc repro --single-item`, reproducing only its own named stage rather
+than also re-walking and re-running its upstream stages: Airflow's task order above already
+guarantees every stage runs after its dependencies, so DVC doesn't need to re-check them too.
+Without --single-item, a downstream `dvc repro --force <stage>` (see the `force` param below)
+would force-reproduce every upstream stage as well -- e.g. data_report would redo validate,
+data_quality, prepare_t5, ade_data and glaucoma_data all over again, each task repeating work
+earlier tasks already did.
 """
 
 import json
@@ -14,7 +22,7 @@ from datetime import datetime, timedelta
 
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import DAG
+from airflow.sdk import DAG, Param
 
 from lablens.alerts import on_task_failure_alert
 
@@ -43,30 +51,48 @@ with DAG(
     catchup=False,
     default_args=default_args,
     tags=["dvc", "data"],
+    params={
+        "force": Param(
+            False,
+            type="boolean",
+            description=(
+                "Recompute every DVC stage via `dvc repro --single-item --force <stage>`, "
+                "ignoring DVC's own change-detection cache. --single-item means each task "
+                "still reproduces only its own stage, never upstream or downstream ones -- "
+                "useful for a benchmark run whose Gantt chart should show real work instead "
+                "of cache-hit no-ops."
+            ),
+        )
+    },
 ) as dag:
+    # Jinja-rendered at task execution time; {{ params.force }} is the resolved bool from
+    # this run's conf (or the default above). --single-item is unconditional (see module
+    # docstring); the force branch leaves an extra space in the rendered command when force
+    # is false, which both bash and `dvc repro` ignore.
+    _dvc_repro_flags = "--single-item {{ '--force' if params.force else '' }}"
     ade_data = BashOperator(
         task_id="ade_data",
-        bash_command=f"cd {REPO_DIR} && dvc repro ade_data",
+        bash_command=f"cd {REPO_DIR} && dvc repro {_dvc_repro_flags} ade_data",
     )
     prepare_t5 = BashOperator(
         task_id="prepare_t5",
-        bash_command=f"cd {REPO_DIR} && dvc repro prepare_t5",
+        bash_command=f"cd {REPO_DIR} && dvc repro {_dvc_repro_flags} prepare_t5",
     )
     glaucoma_data = BashOperator(
         task_id="glaucoma_data",
-        bash_command=f"cd {REPO_DIR} && dvc repro glaucoma_data",
+        bash_command=f"cd {REPO_DIR} && dvc repro {_dvc_repro_flags} glaucoma_data",
     )
     validate = BashOperator(
         task_id="validate",
-        bash_command=f"cd {REPO_DIR} && dvc repro validate",
+        bash_command=f"cd {REPO_DIR} && dvc repro {_dvc_repro_flags} validate",
     )
     data_quality = BashOperator(
         task_id="data_quality",
-        bash_command=f"cd {REPO_DIR} && dvc repro data_quality",
+        bash_command=f"cd {REPO_DIR} && dvc repro {_dvc_repro_flags} data_quality",
     )
     data_report = BashOperator(
         task_id="data_report",
-        bash_command=f"cd {REPO_DIR} && dvc repro data_report",
+        bash_command=f"cd {REPO_DIR} && dvc repro {_dvc_repro_flags} data_report",
     )
     log_data_report = PythonOperator(
         task_id="log_data_report",
