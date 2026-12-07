@@ -1,0 +1,80 @@
+{
+  "dag_id": "lablens_data_pipeline",
+  "run_id": "manual__2026-12-07T00:03:24.771029+00:00",
+  "tasks": [
+    {
+      "task_id": "data_quality",
+      "state": "success",
+      "start": "2026-12-07T00:04:46.451633+00:00",
+      "end": "2026-12-07T00:05:00.498759+00:00",
+      "duration_seconds": 14.047126,
+      "queued_delay_seconds": 0.479341
+    },
+    {
+      "task_id": "data_report",
+      "state": "success",
+      "start": "2026-12-07T00:05:00.883210+00:00",
+      "end": "2026-12-07T00:05:05.877720+00:00",
+      "duration_seconds": 4.99451,
+      "queued_delay_seconds": 0.384451
+    },
+    {
+      "task_id": "log_data_report",
+      "state": "success",
+      "start": "2026-12-07T00:05:06.319213+00:00",
+      "end": "2026-12-07T00:05:06.554143+00:00",
+      "duration_seconds": 0.23493,
+      "queued_delay_seconds": 0.441493
+    },
+    {
+      "task_id": "dvc_push",
+      "state": "success",
+      "start": "2026-12-07T00:05:07.570631+00:00",
+      "end": "2026-12-07T00:05:09.733820+00:00",
+      "duration_seconds": 2.163189,
+      "queued_delay_seconds": 1.016488
+    },
+    {
+      "task_id": "glaucoma_data",
+      "state": "success",
+      "start": "2026-12-07T00:03:25.793599+00:00",
+      "end": "2026-12-07T00:03:39.479733+00:00",
+      "duration_seconds": 13.686134,
+      "queued_delay_seconds": null
+    },
+    {
+      "task_id": "prepare_t5",
+      "state": "success",
+      "start": "2026-12-07T00:03:25.807712+00:00",
+      "end": "2026-12-07T00:03:56.167084+00:00",
+      "duration_seconds": 30.359372,
+      "queued_delay_seconds": null
+    },
+    {
+      "task_id": "ade_data",
+      "state": "success",
+      "start": "2026-12-07T00:03:25.805268+00:00",
+      "end": "2026-12-07T00:04:42.071727+00:00",
+      "duration_seconds": 76.266459,
+      "queued_delay_seconds": null
+    },
+    {
+      "task_id": "validate",
+      "state": "success",
+      "start": "2026-12-07T00:04:43.208866+00:00",
+      "end": "2026-12-07T00:04:45.972292+00:00",
+      "duration_seconds": 2.763426,
+      "queued_delay_seconds": 1.137139
+    }
+  ],
+  "critical_path": [
+    "ade_data",
+    "validate",
+    "data_quality",
+    "data_report",
+    "log_data_report",
+    "dvc_push"
+  ],
+  "critical_path_duration_seconds": 103.928552,
+  "total_wall_seconds": 103.940221
+}

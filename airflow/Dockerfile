@@ -6,6 +6,15 @@ USER root
 RUN apt-get update && apt-get install -y --no-install-recommends git \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
+# Docker initializes a brand-new named volume's content, ownership and permissions from
+# whatever already exists at its mount point inside the image at container-create time. If
+# this directory doesn't exist yet when docker-compose.yml's hf-cache volume is first
+# mounted over it, Docker creates the mount point itself as root:root -- and every
+# container here runs as 50000:0 (docker-compose.yml's `user:`), so HF_HOME writes under it
+# (prepare_t5/ade_data's datasets.load_dataset) fail with PermissionError. Create it here,
+# owned by that same uid:gid, so a fresh hf-cache volume comes up writable from the start.
+RUN mkdir -p /opt/airflow/hf_cache && chown 50000:0 /opt/airflow/hf_cache
+
 # Build-time copy lives at the same path the runtime bind mount uses (see
 # docker-compose.yml), so the editable install's recorded path stays valid once the
 # live repo is mounted over it.

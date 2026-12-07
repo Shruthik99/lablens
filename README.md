@@ -88,6 +88,9 @@ Stop everything with:
 make airflow-down
 ```
 
+See [docs/pipeline.md](docs/pipeline.md) for forcing a full recompute (`force` DAG param),
+where the Gantt chart lives, and known pipeline bottlenecks/optimizations.
+
 ### Failure alerts
 Every task in `lablens_data_pipeline` has a Slack `on_failure_callback` (`lablens.alerts`,
 wired via `default_args`), so a failure anywhere posts a message with the DAG/task/run id,
