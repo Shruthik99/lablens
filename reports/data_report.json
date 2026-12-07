@@ -44,7 +44,7 @@
   "synthetic": {
     "train": {
       "documents": 200,
-      "total_medications": 717,
+      "total_medications": 1446,
       "total_non_prescriptions": 54,
       "by_family": {
         "allergy_and_home_meds": 40,
@@ -56,7 +56,7 @@
     },
     "test": {
       "documents": 120,
-      "total_medications": 427,
+      "total_medications": 659,
       "total_non_prescriptions": 40,
       "by_family": {
         "discharge_table": 40,

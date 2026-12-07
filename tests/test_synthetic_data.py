@@ -1,8 +1,11 @@
 import json
 import logging
+import random
 import re
 
 from lablens.synthetic_data import (
+    _ListFamilyRange,
+    _sample_drugs,
     build_manifest,
     build_quality_report,
     count_pool_overlap,
@@ -18,7 +21,8 @@ from lablens.synthetic_templates import (
     TAPER_SCHEDULES,
     TEST_FAMILIES,
     TRAIN_FAMILIES,
-    all_frequencies,
+    all_dose_frequencies,
+    exceeds_daily_max,
     is_prn_capable,
 )
 
@@ -310,6 +314,98 @@ def test_manifest_and_quality_report_never_contain_document_text():
         assert doc["text"] not in report_json
 
 
+def test_list_family_medication_count_is_configurable():
+    # Only the four list-style families scale with the configured range; everything
+    # else stays at its own small, fixed size (real narrative/SOAP paragraphs name a
+    # handful of medications by design, regardless of how long the structured
+    # discharge list is allowed to get).
+    narrow = _ListFamilyRange(min_medications=5, max_medications=5)
+    train = generate_split(42, 200, TRAIN_FAMILIES, "train", "synth-train", narrow)
+    test = generate_split(42, 120, TEST_FAMILIES, "test", "synth-test", narrow)
+
+    by_family: dict[str, list[int]] = {}
+    for doc in train + test:
+        by_family.setdefault(doc["family"], []).append(len(doc["medications"]))
+
+    assert set(by_family["discharge_numbered_list"]) == {5}
+    assert set(by_family["allergy_and_home_meds"]) == {5}
+    assert min(by_family["discharge_table"]) == 5  # clamped up to the 3 guaranteed rows, but 5 >= 3
+    assert min(by_family["continue_stop_sections"]) > 5  # CONTINUE(5) + STOP(1) + taper steps
+
+    # Not scaled: these stay at their original small sizes regardless of the range.
+    assert set(by_family["narrative_plan"]) == {4}
+    assert set(by_family["soap_plan"]) == {3}
+    assert set(by_family["ophthalmic_regimen"]) <= {2, 3}
+    assert set(by_family["steroid_taper"]) <= {4, 5}
+
+
+def test_sample_drugs_returns_nothing_for_a_zero_or_negative_count():
+    # Regression: an earlier version of the greedy sampling loop only checked
+    # len(chosen) == k *after* appending, so k=0 (e.g. discharge_table's "no extra
+    # rows needed" case, target_n - len(rows) == 0) never matched and the loop
+    # silently consumed the entire remaining pool instead of returning [].
+    rng = random.Random(1)
+    assert _sample_drugs(rng, ALL_DRUGS, 0, category="oral") == []
+    assert _sample_drugs(rng, ALL_DRUGS, -1, category="oral") == []
+
+
+def test_discharge_table_never_exceeds_the_configured_maximum():
+    narrow = _ListFamilyRange(min_medications=2, max_medications=15)
+    docs = generate_split(42, 120, TEST_FAMILIES, "test", "synth-test", narrow)
+    counts = [len(doc["medications"]) for doc in docs if doc["family"] == "discharge_table"]
+    assert counts
+    assert max(counts) <= 15
+
+
+def test_list_family_medication_count_spans_the_full_configured_range():
+    wide = _ListFamilyRange(min_medications=2, max_medications=15)
+    train = generate_split(42, 200, TRAIN_FAMILIES, "train", "synth-train", wide)
+
+    counts = [
+        len(doc["medications"]) for doc in train if doc["family"] == "discharge_numbered_list"
+    ]
+    assert min(counts) == 2
+    assert max(counts) == 15
+
+
+def test_no_drug_repeats_within_a_document_except_a_tapers_own_steps():
+    from lablens.synthetic_templates import TAPERABLE_GENERICS
+
+    train, test = _all_docs()
+    name_to_generic = {(d.brand or d.generic).lower(): d.generic for d in ALL_DRUGS}
+
+    for doc in train + test:
+        generics = [
+            name_to_generic.get(m["drug"].lower(), m["drug"].lower()) for m in doc["medications"]
+        ]
+        duplicated = {g for g in generics if generics.count(g) > 1}
+        if doc["family"] in ("continue_stop_sections", "steroid_taper"):
+            # Only a taper's own drug may repeat (across its multi-step schedule and
+            # its final "stop" line) -- never anything else in these two families.
+            assert duplicated <= TAPERABLE_GENERICS, (doc["family"], duplicated)
+        else:
+            assert not duplicated, (doc["family"], doc["medications"])
+
+
+def test_no_two_drugs_sharing_a_therapeutic_class_appear_in_one_document():
+    # Two different generics in the same drug_class (two antibiotics, two
+    # antipsychotics, ...) read as a redundant/duplicated prescription even though
+    # they're not literally the same drug. Taper drugs have no drug_class, so this
+    # doesn't need a taper exception the way the same-generic check does.
+    train, test = _all_docs()
+    found_a_classed_drug = False
+    for doc in train + test:
+        classes_seen: list[str] = []
+        for med in doc["medications"]:
+            drug = _match_pool_drug(med["drug"], med.get("route"))
+            if drug is not None and drug.drug_class:
+                found_a_classed_drug = True
+                classes_seen.append(drug.drug_class)
+        duplicated_classes = {c for c in classes_seen if classes_seen.count(c) > 1}
+        assert not duplicated_classes, (doc["family"], doc["medications"])
+    assert found_a_classed_drug  # sanity: classed drugs are actually exercised
+
+
 def test_write_jsonl_round_trips(tmp_path):
     train, _test = _all_docs(n_train=5, n_test=0)
     path = tmp_path / "documents_train.jsonl"
@@ -346,6 +442,23 @@ def _match_pool_drug(name: str, route: str | None):
     return None
 
 
+def _match_dose_candidates(drug, med: dict):
+    """Resolve a generated medication back to the Dose(s) it could have been
+    rendered from. When `dosage` is shown, both dosage and strength must match --
+    the unambiguous case. When it isn't (every strength-only renderer: CONTINUE
+    sections, narrative/SOAP paragraphs, allergy/home-meds), only strength is
+    available to match on, but those renderers also guarantee count == 1 (see
+    synthetic_data._pick_dose's `count` filter -- a multi-unit dose would otherwise
+    render as a misleadingly bare per-unit strength), so that's included too."""
+    if med.get("dosage") is not None:
+        return [
+            dose
+            for dose in drug.doses
+            if dose.dosage == med["dosage"] and dose.strength == med.get("strength")
+        ]
+    return [dose for dose in drug.doses if dose.strength == med.get("strength") and dose.count == 1]
+
+
 def test_every_generated_strength_and_frequency_is_in_that_drugs_allowed_set():
     train, test = _all_docs()
     checked = 0
@@ -358,7 +471,7 @@ def test_every_generated_strength_and_frequency_is_in_that_drugs_allowed_set():
             if med.get("duration") is not None:
                 # A taper step: strength comes from TAPER_SCHEDULES[drug.generic], a
                 # separate drug-specific schedule, not the drug's own maintenance
-                # `strengths` (see synthetic_templates.TAPER_SCHEDULES).
+                # doses (see synthetic_templates.TAPER_SCHEDULES).
                 taper_doses = {
                     step for schedule in TAPER_SCHEDULES[drug.generic] for step in schedule
                 }
@@ -366,17 +479,82 @@ def test_every_generated_strength_and_frequency_is_in_that_drugs_allowed_set():
                 assert med["frequency"] == "daily"
                 continue
             if med.get("strength") is not None:
-                assert med["strength"] in drug.strengths, (
+                allowed_strengths = {dose.strength for dose in drug.doses}
+                assert med["strength"] in allowed_strengths, (
                     med["drug"],
                     med["strength"],
-                    drug.strengths,
+                    allowed_strengths,
                 )
-            if med.get("frequency") is not None:
-                assert med["frequency"] in all_frequencies(drug), (
-                    med["drug"],
-                    med["frequency"],
-                    all_frequencies(drug),
-                )
+    assert checked > 0
+
+
+def test_every_generated_frequency_is_valid_for_its_own_strength_specific_dose():
+    # Regression: frequency must be tied to the SPECIFIC dose (strength + count), not
+    # just "any frequency this drug ever uses at any strength" -- e.g. fexofenadine
+    # 180 mg is once daily, 60 mg is BID; a drug-pooled frequency set would wrongly
+    # allow "180 mg BID". Dosage-less renderers (CONTINUE section, narrative/SOAP,
+    # allergy/home-meds) only show a strength, so candidates are matched by strength
+    # alone there; dosage-showing renderers also require the dosage to match.
+    train, test = _all_docs()
+    checked = 0
+    for doc in train + test:
+        for med in doc["medications"]:
+            if med.get("duration") is not None or med.get("frequency") is None:
+                continue
+            drug = _match_pool_drug(med["drug"], med.get("route"))
+            if drug is None:
+                continue
+            candidates = _match_dose_candidates(drug, med)
+            assert candidates, (med["drug"], med.get("strength"), med.get("dosage"))
+            checked += 1
+            allowed: set[str] = set()
+            for dose in candidates:
+                allowed |= set(all_dose_frequencies(drug, dose))
+            assert med["frequency"] in allowed, (
+                med["drug"],
+                med.get("strength"),
+                med["frequency"],
+                allowed,
+            )
+    assert checked > 0
+
+
+def test_every_generated_dosage_form_and_count_is_in_that_drugs_allowed_set():
+    train, test = _all_docs()
+    checked = 0
+    for doc in train + test:
+        for med in doc["medications"]:
+            if med.get("duration") is not None:
+                continue  # a taper step states no dosage form/count at all
+            drug = _match_pool_drug(med["drug"], med.get("route"))
+            if drug is None or med.get("dosage") is None:
+                continue
+            checked += 1
+            allowed_dosages = {dose.dosage for dose in drug.doses}
+            assert med["dosage"] in allowed_dosages, (med["drug"], med["dosage"], allowed_dosages)
+    assert checked > 0
+
+
+def test_every_generated_doses_strength_times_count_is_within_the_drugs_own_range():
+    # Regression test for the reported bug: a rendered (strength, dosage) pair must
+    # be one the drug's own Dose list actually authored together -- never a strength
+    # and a dosage-form/count combined independently.
+    train, test = _all_docs()
+    checked = 0
+    for doc in train + test:
+        for med in doc["medications"]:
+            if med.get("duration") is not None or med.get("dosage") is None:
+                continue
+            drug = _match_pool_drug(med["drug"], med.get("route"))
+            if drug is None:
+                continue
+            checked += 1
+            matching_doses = [
+                dose
+                for dose in drug.doses
+                if dose.dosage == med["dosage"] and dose.strength == med.get("strength")
+            ]
+            assert matching_doses, (med["drug"], med.get("strength"), med["dosage"], drug.doses)
     assert checked > 0
 
 
@@ -392,8 +570,46 @@ def test_no_prn_looking_frequency_is_rendered_for_a_non_prn_capable_drug():
             drug = _match_pool_drug(med["drug"], med.get("route"))
             assert drug is not None, med["drug"]
             assert is_prn_capable(drug), (med["drug"], frequency)
-            assert frequency in drug.prn_frequencies, (med["drug"], frequency, drug.prn_frequencies)
+            # Resolved against the SPECIFIC dose rendered (a dose-level override can
+            # differ from the drug's own default -- see dose_prn_frequencies), not
+            # the drug's pooled prn_frequencies.
+            candidates = _match_dose_candidates(drug, med)
+            allowed: set[str] = set()
+            for dose in candidates:
+                allowed |= set(all_dose_frequencies(drug, dose))
+            assert frequency in allowed, (med["drug"], frequency, allowed)
     assert found_a_prn_case  # sanity: the PRN axis is actually exercised
+
+
+def test_ipratropium_is_never_rendered_with_a_prn_frequency():
+    train, test = _all_docs()
+    found_ipratropium = False
+    for doc in train + test:
+        for med in doc["medications"]:
+            if med["drug"].lower() not in ("ipratropium", "atrovent"):
+                continue
+            found_ipratropium = True
+            assert "PRN" not in (med.get("frequency") or "").upper(), med
+    assert found_ipratropium
+
+
+def test_no_generated_dose_frequency_combination_exceeds_the_drugs_daily_max():
+    train, test = _all_docs()
+    checked = 0
+    for doc in train + test:
+        for med in doc["medications"]:
+            if med.get("duration") is not None or med.get("frequency") is None:
+                continue
+            drug = _match_pool_drug(med["drug"], med.get("route"))
+            if drug is None:
+                continue
+            candidates = _match_dose_candidates(drug, med)
+            for dose in candidates:
+                result = exceeds_daily_max(drug, dose, med["frequency"])
+                if result is not None:
+                    checked += 1
+                assert not result, (med["drug"], dose, med["frequency"])
+    assert checked > 0
 
 
 def test_discharge_table_cells_match_their_declared_column():

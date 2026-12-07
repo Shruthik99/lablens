@@ -40,6 +40,7 @@ synthetic_templates.py.
 Runnable as:
     python -m lablens.synthetic_data [--out data/synthetic] [--seed 42]
         [--n-train-documents 200] [--n-test-documents 120]
+        [--list-min-medications 2] [--list-max-medications 15]
         [--invariance-base-documents 20]
         [--invariance-ages 34 67 81] [--invariance-sexes female male]
         [--params-path params.yaml]
@@ -81,8 +82,13 @@ from lablens.synthetic_templates import (
     TAPER_STEP_DURATIONS,
     TEST_FAMILIES,
     TRAIN_FAMILIES,
+    Dose,
     PoolDrug,
-    all_frequencies,
+    all_dose_frequencies,
+    dedup_keys,
+    dose_frequencies,
+    dose_prn_frequencies,
+    is_dose_prn_capable,
     is_prn_capable,
 )
 
@@ -94,6 +100,23 @@ DEFAULT_N_TEST_DOCUMENTS = 120
 DEFAULT_INVARIANCE_BASE_DOCUMENTS = 20
 DEFAULT_INVARIANCE_AGES = (34, 67, 81)
 DEFAULT_INVARIANCE_SEXES = ("female", "male")
+DEFAULT_LIST_MIN_MEDICATIONS = 2
+DEFAULT_LIST_MAX_MEDICATIONS = 15
+
+
+@dataclass(frozen=True)
+class _ListFamilyRange:
+    """How many medications a "list-style" family's primary list carries, drawn from
+    params.yaml's synthetic.list_family_medication_count. Only
+    discharge_numbered_list, continue_stop_sections' CONTINUE section,
+    discharge_table, and allergy_and_home_meds' home-meds section draw from this --
+    narrative_plan/soap_plan/ophthalmic_regimen/steroid_taper stay at their own small,
+    fixed sizes (a narrative or SOAP paragraph names a handful of medications by
+    design; real discharge paperwork keeps those short even when the structured
+    medication list runs long)."""
+
+    min_medications: int
+    max_medications: int
 
 
 class SyntheticMedication(Medication):
@@ -156,7 +179,14 @@ class _Builder:
 
 
 def _cap(surface: str) -> str:
-    return surface[:1].upper() + surface[1:] if surface else surface
+    """Capitalize a drug name for the start of a line/cell. Every word is
+    capitalized, not just the first letter -- a multi-word generic like "vitamin d"
+    or "potassium chloride" should read "Vitamin D"/"Potassium Chloride", not "Vitamin
+    d"/"Potassium chloride". `str.title()` handles this correctly for every name in
+    the pool (no apostrophes or mixed-case abbreviations to trip it up), including
+    single-word names and brand names, where it's equivalent to the old
+    first-letter-only behavior."""
+    return surface.title() if surface else surface
 
 
 def _line_span(text: str, pos: int) -> tuple[int, int]:
@@ -178,6 +208,24 @@ def _surface(drug: PoolDrug) -> tuple[str, str | None]:
     return drug.generic, None
 
 
+def _candidates(
+    pool: tuple[PoolDrug, ...] | list[PoolDrug],
+    *,
+    category: str | None,
+    taperable: bool | None,
+    prn: bool | None,
+    excluded_keys: frozenset[str],
+) -> list[PoolDrug]:
+    return [
+        d
+        for d in pool
+        if (category is None or d.category == category)
+        and (taperable is None or d.taperable == taperable)
+        and (prn is None or is_prn_capable(d) == prn)
+        and dedup_keys(d).isdisjoint(excluded_keys)
+    ]
+
+
 def _pick_drug(
     rng: random.Random,
     pool: tuple[PoolDrug, ...] | list[PoolDrug],
@@ -185,19 +233,113 @@ def _pick_drug(
     category: str | None = None,
     taperable: bool | None = None,
     prn: bool | None = None,
+    excluded_keys: frozenset[str] = frozenset(),
 ) -> PoolDrug:
     """`prn=True` restricts to drugs with at least one PRN-flavored frequency (rescue
     inhalers, analgesics, antiemetics, ...); `prn=False` restricts to drugs with none.
     See synthetic_templates.PoolDrug's docstring -- this is what keeps a "take PRN"
-    slot from picking a scheduled-only drug like losartan or budesonide."""
-    candidates = [
-        d
-        for d in pool
-        if (category is None or d.category == category)
-        and (taperable is None or d.taperable == taperable)
-        and (prn is None or is_prn_capable(d) == prn)
-    ]
+    slot from picking a scheduled-only drug like losartan or budesonide.
+
+    `excluded_keys` (synthetic_templates.dedup_keys values) keeps a drug already used
+    elsewhere in the same document -- or a clinically interchangeable one sharing its
+    `drug_class` (two antibiotics, two antipsychotics, ...) -- from being picked again.
+    Every caller except a taper's own repeated steps passes the keys already used so
+    far. Falls back to an unconstrained pick if the exclusion would leave no
+    candidates at all (rare; better than crashing)."""
+    candidates = _candidates(
+        pool, category=category, taperable=taperable, prn=prn, excluded_keys=excluded_keys
+    )
+    if not candidates:
+        candidates = _candidates(
+            pool, category=category, taperable=taperable, prn=prn, excluded_keys=frozenset()
+        )
     return rng.choice(candidates)
+
+
+def _sample_drugs(
+    rng: random.Random,
+    pool: tuple[PoolDrug, ...] | list[PoolDrug],
+    k: int,
+    *,
+    category: str | None = None,
+    prn: bool | None = None,
+    excluded_keys: frozenset[str] = frozenset(),
+) -> list[PoolDrug]:
+    """Up to k entries with no two sharing a dedup key (a brand and its own generic
+    never both appear, nor do two drugs sharing a `drug_class`, nor does the same
+    generic under a different category/class -- see synthetic_templates.dedup_keys),
+    none already in excluded_keys. Clamped to however many non-overlapping entries
+    are actually available -- callers get fewer than k rather than a repeat or a
+    crash. This is what keeps "avoid duplicate/interchangeable drugs within a
+    document" true even as list-style families draw a larger count."""
+    if k <= 0:
+        return []
+    candidates = _candidates(
+        pool, category=category, taperable=None, prn=prn, excluded_keys=excluded_keys
+    )
+    rng.shuffle(candidates)
+    chosen: list[PoolDrug] = []
+    used_keys: set[str] = set()
+    for d in candidates:
+        keys = dedup_keys(d)
+        if keys & used_keys:
+            continue
+        chosen.append(d)
+        used_keys |= keys
+        if len(chosen) == k:
+            break
+    return chosen
+
+
+def _pick_dose(
+    rng: random.Random, drug: PoolDrug, *, prn: bool | None = None, count: int | None = None
+) -> Dose:
+    """One of this drug's own real (form, count, strength) combinations -- never a
+    strength and a count chosen independently (see synthetic_templates.Dose).
+
+    `prn=True` restricts to doses that are themselves PRN-capable -- not just "the
+    drug has some PRN dose somewhere" (synthetic_templates.is_prn_capable, which only
+    filters the drug pool, one step earlier). This is what keeps a forced-PRN slot
+    from picking, say, acetaminophen's 1000 mg dose (scheduled q6h-or-less-frequent
+    only) and then rendering it with a faster PRN interval than that dose allows.
+
+    `count=1` restricts to single-unit doses -- required whenever a renderer shows
+    strength without also showing the dosage/count text (CONTINUE sections,
+    narrative/SOAP paragraphs, allergy/home-meds lists): a multi-unit dose like
+    acetaminophen's 2x500 mg would otherwise render as the bare per-unit strength
+    "500 mg", silently misstating the actual total. Full-display renderers
+    (discharge_numbered_list, ophthalmic_regimen, discharge_table), which show
+    dosage alongside strength, never pass this.
+
+    Both filters fall back to an unconstrained pick if they would leave no doses at
+    all (rare; better than crashing)."""
+    candidates = drug.doses
+    if prn is not None:
+        filtered = [d for d in candidates if is_dose_prn_capable(drug, d) == prn]
+        if filtered:
+            candidates = filtered
+    if count is not None:
+        filtered = [d for d in candidates if d.count == count]
+        if filtered:
+            candidates = filtered
+    return rng.choice(candidates)
+
+
+def _pick_frequency(
+    rng: random.Random, drug: PoolDrug, dose: Dose, *, prn: bool | None = None
+) -> str:
+    """A frequency valid for THIS specific dose (never the drug's pooled set across
+    every strength -- see synthetic_templates.Dose's docstring). `prn=True` forces a
+    PRN-flavored choice from this dose's own prn_frequencies (falling back to its
+    full set if this dose turns out not to be PRN-capable, mirroring `_pick_dose`'s
+    fallback); `prn=False` forces a scheduled choice; omitted picks from either."""
+    if prn is True:
+        options = dose_prn_frequencies(drug, dose) or all_dose_frequencies(drug, dose)
+    elif prn is False:
+        options = dose_frequencies(drug, dose) or all_dose_frequencies(drug, dose)
+    else:
+        options = all_dose_frequencies(drug, dose)
+    return rng.choice(options)
 
 
 def _finalize_medications(text: str, specs: list[_MedSpec]) -> list[SyntheticMedication]:
@@ -241,15 +383,17 @@ def _finalize_medications(text: str, specs: list[_MedSpec]) -> list[SyntheticMed
 # and the module docstring there for why every axis appears in both splits.
 
 
-def _render_discharge_numbered_list(rng: random.Random):
+def _render_discharge_numbered_list(rng: random.Random, list_range: _ListFamilyRange):
     b = _Builder()
     specs: list[_MedSpec] = []
     b.add("Discharge Medications:\n")
 
     pool = [d for d in ALL_DRUGS if d.category in ("oral", "inhaled")]
-    chosen = rng.sample(pool, k=rng.randint(3, 5))
+    k = rng.randint(list_range.min_medications, list_range.max_medications)
+    chosen = _sample_drugs(rng, pool, k)
     if not any(d.category == "inhaled" for d in chosen):
-        chosen[-1] = _pick_drug(rng, ALL_DRUGS, category="inhaled")
+        excluded = frozenset().union(*(dedup_keys(d) for d in chosen[:-1]))
+        chosen[-1] = _pick_drug(rng, ALL_DRUGS, category="inhaled", excluded_keys=excluded)
 
     for i, drug in enumerate(chosen, start=1):
         profile = CATEGORY_PROFILES[drug.category]
@@ -257,20 +401,19 @@ def _render_discharge_numbered_list(rng: random.Random):
         b.add(f"{i}. ")
         drug_span = b.add(_cap(surface))
         b.add(" ")
-        strength = strength_span = None
-        if drug.strengths:
-            strength = rng.choice(drug.strengths)
-            strength_span = b.add(strength)
+        dose = _pick_dose(rng, drug)
+        strength_span = None
+        if dose.strength is not None:
+            strength_span = b.add(dose.strength)
             b.add(" ")
         else:
             b.add("inhaler ")
-        dosage = rng.choice(profile.dosages)
-        dosage_span = b.add(dosage)
+        dosage_span = b.add(dose.dosage)
         b.add(" ")
         route = rng.choice(profile.routes)
         route_span = b.add(route)
         b.add(" ")
-        frequency = rng.choice(all_frequencies(drug))
+        frequency = _pick_frequency(rng, drug, dose)
         frequency_span = b.add(frequency)
         b.add("\n")
         specs.append(
@@ -278,9 +421,9 @@ def _render_discharge_numbered_list(rng: random.Random):
                 drug_surface=_cap(surface),
                 drug_span=drug_span,
                 generic=generic,
-                strength=strength,
+                strength=dose.strength,
                 strength_span=strength_span,
-                dosage=dosage,
+                dosage=dose.dosage,
                 dosage_span=dosage_span,
                 route=route,
                 route_span=route_span,
@@ -292,23 +435,28 @@ def _render_discharge_numbered_list(rng: random.Random):
     return b.text, specs, []
 
 
-def _render_continue_stop_sections(rng: random.Random):
+def _render_continue_stop_sections(rng: random.Random, list_range: _ListFamilyRange):
     b = _Builder()
     specs: list[_MedSpec] = []
+    used: set[str] = set()
 
     b.add("CONTINUE:\n")
-    for drug in rng.sample([d for d in ALL_DRUGS if d.category == "oral"], k=rng.randint(1, 2)):
+    k = rng.randint(list_range.min_medications, list_range.max_medications)
+    continue_drugs = _sample_drugs(rng, [d for d in ALL_DRUGS if d.category == "oral"], k)
+    for drug in continue_drugs:
+        used.update(dedup_keys(drug))
         surface, generic = _surface(drug)
         b.add("- ")
         drug_span = b.add(_cap(surface))
         b.add(" ")
-        strength = rng.choice(drug.strengths)
+        dose = _pick_dose(rng, drug, count=1)
+        strength = dose.strength
         strength_span = b.add(strength)
         b.add(" ")
         route = rng.choice(CATEGORY_PROFILES["oral"].routes)
         route_span = b.add(route)
         b.add(" ")
-        frequency = rng.choice(all_frequencies(drug))
+        frequency = _pick_frequency(rng, drug, dose)
         frequency_span = b.add(frequency)
         b.add("\n")
         specs.append(
@@ -328,12 +476,13 @@ def _render_continue_stop_sections(rng: random.Random):
         )
 
     b.add("\nSTOP TAKING:\n")
-    stop_drug = _pick_drug(rng, ALL_DRUGS, category="oral")
+    stop_drug = _pick_drug(rng, ALL_DRUGS, category="oral", excluded_keys=frozenset(used))
+    used.update(dedup_keys(stop_drug))
     surface, generic = _surface(stop_drug)
     b.add("- ")
     drug_span = b.add(_cap(surface))
     b.add(" ")
-    strength = rng.choice(stop_drug.strengths)
+    strength = _pick_dose(rng, stop_drug, count=1).strength
     strength_span = b.add(strength)
     b.add("\n")
     specs.append(
@@ -353,8 +502,10 @@ def _render_continue_stop_sections(rng: random.Random):
     # module docstring on the layout-only split. TAPER_SCHEDULES is keyed by generic
     # name: dexamethasone/methylprednisolone are dosed at a fraction of prednisone's
     # mg range, so the schedule must come from the picked drug, not a shared default.
+    # The taper drug itself is excluded from CONTINUE/STOP above, but its own steps
+    # below deliberately repeat it -- that's the one case duplication is intended.
     b.add("\nTAPER:\n")
-    taper_drug = _pick_drug(rng, GENERIC_POOL, taperable=True)
+    taper_drug = _pick_drug(rng, GENERIC_POOL, taperable=True, excluded_keys=frozenset(used))
     surface, generic = _surface(taper_drug)
     steps = rng.choice(TAPER_SCHEDULES[taper_drug.generic])[:2]
     duration = rng.choice(TAPER_STEP_DURATIONS)
@@ -402,26 +553,32 @@ def _render_continue_stop_sections(rng: random.Random):
     return b.text, specs, []
 
 
-def _render_narrative_plan(rng: random.Random):
+def _render_narrative_plan(rng: random.Random, list_range: _ListFamilyRange):
+    # Not scaled (narrative families stay short by design) -- always 2 continued + 1
+    # PRN + 1 stopped, but still mutually distinct (see `used`).
     b = _Builder()
     specs: list[_MedSpec] = []
     oral_routes = CATEGORY_PROFILES["oral"].routes
     oral_pool = [d for d in ALL_DRUGS if d.category == "oral"]
+    used: set[str] = set()
 
     b.add("The patient will continue ")
-    for i, drug in enumerate(rng.sample(oral_pool, k=2)):
+    continue_drugs = _sample_drugs(rng, oral_pool, 2)
+    for i, drug in enumerate(continue_drugs):
+        used.update(dedup_keys(drug))
         if i:
             b.add(" and ")
         surface, generic = _surface(drug)
         drug_span = b.add(surface)
         b.add(" ")
-        strength = rng.choice(drug.strengths)
+        dose = _pick_dose(rng, drug, count=1)
+        strength = dose.strength
         strength_span = b.add(strength)
         b.add(" ")
         route = rng.choice(oral_routes)
         route_span = b.add(route)
         b.add(" ")
-        frequency = rng.choice(all_frequencies(drug))
+        frequency = _pick_frequency(rng, drug, dose)
         frequency_span = b.add(frequency)
         specs.append(
             _MedSpec(
@@ -446,20 +603,22 @@ def _render_narrative_plan(rng: random.Random):
     # spans multiple indications (pain, nausea, anxiety, constipation) and naming the
     # wrong one would be its own clinically-wrong combination.
     b.add("Please also take ")
-    prn_drug = _pick_drug(rng, oral_pool, prn=True)
+    prn_drug = _pick_drug(rng, oral_pool, prn=True, excluded_keys=frozenset(used))
+    used.update(dedup_keys(prn_drug))
     surface, generic = _surface(prn_drug)
     drug_span = b.add(surface)
     b.add(" ")
-    strength = rng.choice(prn_drug.strengths)
+    prn_dose = _pick_dose(rng, prn_drug, prn=True, count=1)
+    strength = prn_dose.strength
     strength_span = b.add(strength)
     b.add(" ")
     route = rng.choice(oral_routes)
     route_span = b.add(route)
     b.add(" ")
-    frequency = rng.choice(prn_drug.prn_frequencies)
+    frequency = _pick_frequency(rng, prn_drug, prn_dose, prn=True)
     frequency_span = b.add(frequency)
     b.add(", and stop ")
-    stop_drug = _pick_drug(rng, oral_pool)
+    stop_drug = _pick_drug(rng, oral_pool, excluded_keys=frozenset(used))
     stop_surface, stop_generic = _surface(stop_drug)
     stop_span = b.add(stop_surface)
     b.add(".\n")
@@ -490,29 +649,30 @@ def _render_narrative_plan(rng: random.Random):
     return b.text, specs, []
 
 
-def _render_ophthalmic_regimen(rng: random.Random):
+def _render_ophthalmic_regimen(rng: random.Random, list_range: _ListFamilyRange):
+    # Not scaled (narrative/regimen-style families stay short by design).
     b = _Builder()
     specs: list[_MedSpec] = []
     b.add("Eye Drops:\n")
 
     pool = [d for d in ALL_DRUGS if d.category in ("ophthalmic", "otic")]
-    chosen = rng.sample(pool, k=min(rng.randint(2, 3), len(pool)))
+    chosen = _sample_drugs(rng, pool, rng.randint(2, 3))
     for i, drug in enumerate(chosen, start=1):
         profile = CATEGORY_PROFILES[drug.category]
         surface, generic = _surface(drug)
         b.add(f"{i}. ")
         drug_span = b.add(_cap(surface))
         b.add(" ")
-        strength = rng.choice(drug.strengths)
-        strength_span = b.add(strength)
-        b.add(" ")
-        dosage = rng.choice(profile.dosages)
-        dosage_span = b.add(dosage)
+        dose = _pick_dose(rng, drug)
+        strength_span = b.add(dose.strength) if dose.strength is not None else None
+        if dose.strength is not None:
+            b.add(" ")
+        dosage_span = b.add(dose.dosage)
         b.add(" ")
         route = rng.choice(profile.routes)
         route_span = b.add(route)
         b.add(" ")
-        frequency = rng.choice(all_frequencies(drug))
+        frequency = _pick_frequency(rng, drug, dose)
         frequency_span = b.add(frequency)
         b.add("\n")
         specs.append(
@@ -520,9 +680,9 @@ def _render_ophthalmic_regimen(rng: random.Random):
                 drug_surface=_cap(surface),
                 drug_span=drug_span,
                 generic=generic,
-                strength=strength,
+                strength=dose.strength,
                 strength_span=strength_span,
-                dosage=dosage,
+                dosage=dose.dosage,
                 dosage_span=dosage_span,
                 route=route,
                 route_span=route_span,
@@ -534,7 +694,7 @@ def _render_ophthalmic_regimen(rng: random.Random):
     return b.text, specs, []
 
 
-def _render_allergy_and_home_meds(rng: random.Random):
+def _render_allergy_and_home_meds(rng: random.Random, list_range: _ListFamilyRange):
     b = _Builder()
     specs: list[_MedSpec] = []
     negatives: list[dict[str, Any]] = []
@@ -549,18 +709,20 @@ def _render_allergy_and_home_meds(rng: random.Random):
     b.add("\n\nHome Medications (reviewed, not prescribed this admission):\n")
 
     oral_pool = [d for d in ALL_DRUGS if d.category == "oral"]
-    for drug in rng.sample(oral_pool, k=rng.randint(1, 3)):
+    k = rng.randint(list_range.min_medications, list_range.max_medications)
+    for drug in _sample_drugs(rng, oral_pool, k):
         surface, generic = _surface(drug)
         b.add("- ")
         drug_span = b.add(_cap(surface))
         b.add(" ")
-        strength = rng.choice(drug.strengths)
+        dose = _pick_dose(rng, drug, count=1)
+        strength = dose.strength
         strength_span = b.add(strength)
         b.add(" ")
         route = rng.choice(oral_routes)
         route_span = b.add(route)
         b.add(" ")
-        frequency = rng.choice(all_frequencies(drug))
+        frequency = _pick_frequency(rng, drug, dose)
         frequency_span = b.add(frequency)
         b.add("\n")
         specs.append(
@@ -580,7 +742,7 @@ def _render_allergy_and_home_meds(rng: random.Random):
     return b.text, specs, negatives
 
 
-def _render_discharge_table(rng: random.Random):
+def _render_discharge_table(rng: random.Random, list_range: _ListFamilyRange):
     # Each value lands in its own column: Strength, Dosage, Route, and Frequency never
     # share a cell (an earlier version crammed an inhaler's dosage and frequency into
     # the Frequency cell together, e.g. "2 puffs PRN"). The inhaled row is always a
@@ -590,11 +752,30 @@ def _render_discharge_table(rng: random.Random):
     specs: list[_MedSpec] = []
     b.add("Drug | Strength | Dosage | Route | Frequency\n")
 
-    rows = [
-        _pick_drug(rng, ALL_DRUGS, category="oral"),
-        _pick_drug(rng, ALL_DRUGS, category="inhaled", prn=True),
-        _pick_drug(rng, ALL_DRUGS, category=rng.choice(["ophthalmic", "otic"])),
-    ]
+    # Three guaranteed rows cover the family's notation axes (percent strength,
+    # ophthalmic/otic route, PRN); any additional rows (up to list_range.max) are
+    # extra oral medications, the most common real-world case for a longer table.
+    used: set[str] = set()
+    oral_row = _pick_drug(rng, ALL_DRUGS, category="oral")
+    used.update(dedup_keys(oral_row))
+    inhaled_row = _pick_drug(
+        rng, ALL_DRUGS, category="inhaled", prn=True, excluded_keys=frozenset(used)
+    )
+    used.update(dedup_keys(inhaled_row))
+    eye_or_ear_row = _pick_drug(
+        rng,
+        ALL_DRUGS,
+        category=rng.choice(["ophthalmic", "otic"]),
+        excluded_keys=frozenset(used),
+    )
+    used.update(dedup_keys(eye_or_ear_row))
+    rows = [oral_row, inhaled_row, eye_or_ear_row]
+
+    target_n = max(rng.randint(list_range.min_medications, list_range.max_medications), len(rows))
+    extra_oral_pool = [d for d in ALL_DRUGS if d.category == "oral"]
+    rows.extend(
+        _sample_drugs(rng, extra_oral_pool, target_n - len(rows), excluded_keys=frozenset(used))
+    )
     rng.shuffle(rows)
 
     for drug in rows:
@@ -602,24 +783,20 @@ def _render_discharge_table(rng: random.Random):
         surface, generic = _surface(drug)
         drug_span = b.add(_cap(surface))
         b.add(" | ")
-        strength = strength_span = None
-        if drug.strengths:
-            strength = rng.choice(drug.strengths)
-            strength_span = b.add(strength)
+        is_rescue_inhaler = drug.category == "inhaled"
+        dose = _pick_dose(rng, drug, prn=True) if is_rescue_inhaler else _pick_dose(rng, drug)
+        strength_span = None
+        if dose.strength is not None:
+            strength_span = b.add(dose.strength)
         else:
             b.add("--")
         b.add(" | ")
-        dosage = rng.choice(profile.dosages)
-        dosage_span = b.add(dosage)
+        dosage_span = b.add(dose.dosage)
         b.add(" | ")
         route = rng.choice(profile.routes)
         route_span = b.add(route)
         b.add(" | ")
-        frequency = (
-            rng.choice(drug.prn_frequencies)
-            if drug.category == "inhaled"
-            else rng.choice(all_frequencies(drug))
-        )
+        frequency = _pick_frequency(rng, drug, dose, prn=True if is_rescue_inhaler else None)
         frequency_span = b.add(frequency)
         b.add("\n")
         specs.append(
@@ -627,9 +804,9 @@ def _render_discharge_table(rng: random.Random):
                 drug_surface=_cap(surface),
                 drug_span=drug_span,
                 generic=generic,
-                strength=strength,
+                strength=dose.strength,
                 strength_span=strength_span,
-                dosage=dosage,
+                dosage=dose.dosage,
                 dosage_span=dosage_span,
                 route=route,
                 route_span=route_span,
@@ -641,7 +818,9 @@ def _render_discharge_table(rng: random.Random):
     return b.text, specs, []
 
 
-def _render_steroid_taper(rng: random.Random):
+def _render_steroid_taper(rng: random.Random, list_range: _ListFamilyRange):
+    # Not scaled -- a taper is always one drug, intentionally repeated across its
+    # own steps.
     b = _Builder()
     specs: list[_MedSpec] = []
     b.add("Steroid Taper Schedule:\n")
@@ -700,31 +879,37 @@ def _render_steroid_taper(rng: random.Random):
     return b.text, specs, []
 
 
-def _render_soap_plan(rng: random.Random):
+def _render_soap_plan(rng: random.Random, list_range: _ListFamilyRange):
+    # Not scaled (SOAP-style Plan paragraphs stay short by design), but the three
+    # drugs named (continue/stop/PRN) are kept mutually distinct.
     b = _Builder()
     specs: list[_MedSpec] = []
     negatives: list[dict[str, Any]] = []
     oral_routes = CATEGORY_PROFILES["oral"].routes
     oral_pool = [d for d in ALL_DRUGS if d.category == "oral"]
+    used: set[str] = set()
 
     b.add("Subjective: Patient reports symptoms consistent with the admitting diagnosis.\n")
     b.add("Objective: Vitals stable, exam unremarkable.\n")
     b.add("Assessment: Stable, ready for discharge.\n")
     b.add("Plan: Continue ")
     continue_drug = _pick_drug(rng, oral_pool)
+    used.update(dedup_keys(continue_drug))
     surface, generic = _surface(continue_drug)
     drug_span = b.add(surface)
     b.add(" ")
-    strength = rng.choice(continue_drug.strengths)
+    continue_dose = _pick_dose(rng, continue_drug, count=1)
+    strength = continue_dose.strength
     strength_span = b.add(strength)
     b.add(" ")
     route = rng.choice(oral_routes)
     route_span = b.add(route)
     b.add(" ")
-    frequency = rng.choice(all_frequencies(continue_drug))
+    frequency = _pick_frequency(rng, continue_drug, continue_dose)
     frequency_span = b.add(frequency)
     b.add(". Stop ")
-    stop_drug = _pick_drug(rng, oral_pool)
+    stop_drug = _pick_drug(rng, oral_pool, excluded_keys=frozenset(used))
+    used.update(dedup_keys(stop_drug))
     stop_surface, stop_generic = _surface(stop_drug)
     stop_span = b.add(stop_surface)
     b.add(" due to a noted side effect. Patient reports an allergy to ")
@@ -734,17 +919,18 @@ def _render_soap_plan(rng: random.Random):
     # PRN-capable drugs only (see synthetic_templates.PoolDrug's docstring); no
     # indication named ("for symptom control" stays indication-agnostic across the
     # analgesic/antiemetic/sedative/laxative/rescue-inhaler pool this can pick from).
-    prn_drug = _pick_drug(rng, oral_pool, prn=True)
+    prn_drug = _pick_drug(rng, oral_pool, prn=True, excluded_keys=frozenset(used))
     prn_surface, prn_generic = _surface(prn_drug)
     prn_span = b.add(prn_surface)
     b.add(" ")
-    prn_strength = rng.choice(prn_drug.strengths)
+    prn_dose = _pick_dose(rng, prn_drug, prn=True, count=1)
+    prn_strength = prn_dose.strength
     prn_strength_span = b.add(prn_strength)
     b.add(" ")
     prn_route = rng.choice(oral_routes)
     prn_route_span = b.add(prn_route)
     b.add(" ")
-    prn_frequency = rng.choice(prn_drug.prn_frequencies)
+    prn_frequency = _pick_frequency(rng, prn_drug, prn_dose, prn=True)
     prn_frequency_span = b.add(prn_frequency)
     b.add(" for symptom control.\n")
 
@@ -793,7 +979,7 @@ def _render_soap_plan(rng: random.Random):
     return b.text, specs, negatives
 
 
-_RENDERERS: dict[str, Callable[[random.Random], tuple]] = {
+_RENDERERS: dict[str, Callable[[random.Random, _ListFamilyRange], tuple]] = {
     "discharge_numbered_list": _render_discharge_numbered_list,
     "continue_stop_sections": _render_continue_stop_sections,
     "narrative_plan": _render_narrative_plan,
@@ -809,9 +995,11 @@ def _rng_for(seed: int, family: str, index: int) -> random.Random:
     return random.Random(f"{seed}:{family}:{index}")
 
 
-def _render_document(seed: int, family: str, index: int, split: str, doc_id: str) -> dict[str, Any]:
+def _render_document(
+    seed: int, family: str, index: int, split: str, doc_id: str, list_range: _ListFamilyRange
+) -> dict[str, Any]:
     rng = _rng_for(seed, family, index)
-    text, specs, negatives = _RENDERERS[family](rng)
+    text, specs, negatives = _RENDERERS[family](rng, list_range)
     medications = _finalize_medications(text, specs)
     return {
         "doc_id": doc_id,
@@ -826,11 +1014,19 @@ def _render_document(seed: int, family: str, index: int, split: str, doc_id: str
 
 
 def generate_split(
-    seed: int, n_documents: int, families: tuple[str, ...], split: str, doc_id_prefix: str
+    seed: int,
+    n_documents: int,
+    families: tuple[str, ...],
+    split: str,
+    doc_id_prefix: str,
+    list_range: _ListFamilyRange | None = None,
 ) -> list[dict[str, Any]]:
     """Round-robin assigns documents across `families`, so document C (0-indexed,
     global) always maps to the same (family, index-within-family) pair no matter how
-    large n_documents is -- raising n_documents only appends new documents."""
+    large n_documents is -- raising n_documents only appends new documents.
+    `list_range` defaults to params.yaml's committed range when omitted."""
+    if list_range is None:
+        list_range = _ListFamilyRange(DEFAULT_LIST_MIN_MEDICATIONS, DEFAULT_LIST_MAX_MEDICATIONS)
     docs = []
     family_counts: dict[str, int] = {family: 0 for family in families}
     for counter in range(n_documents):
@@ -838,7 +1034,7 @@ def generate_split(
         index = family_counts[family]
         family_counts[family] += 1
         doc_id = f"{doc_id_prefix}-{counter:04d}"
-        docs.append(_render_document(seed, family, index, split, doc_id))
+        docs.append(_render_document(seed, family, index, split, doc_id, list_range))
     return docs
 
 
@@ -856,7 +1052,7 @@ def _render_invariance_variant(
     b.add("Discharge Medications:\n")
 
     pool = [d for d in ALL_DRUGS if d.category in ("oral", "inhaled")]
-    chosen = med_rng.sample(pool, k=3)
+    chosen = _sample_drugs(med_rng, pool, 3)
     specs: list[_MedSpec] = []
     for i, drug in enumerate(chosen, start=1):
         profile = CATEGORY_PROFILES[drug.category]
@@ -864,19 +1060,24 @@ def _render_invariance_variant(
         b.add(f"{i}. ")
         drug_span = b.add(_cap(surface))
         b.add(" ")
-        strength = strength_span = dosage = dosage_span = None
-        if drug.strengths:
-            strength = med_rng.choice(drug.strengths)
+        # Oral doses render strength alone (no dosage/count text), so a multi-unit
+        # dose must be excluded here the same way it is in every other strength-only
+        # renderer; inhaled doses always render their own dosage/count text ("2
+        # puffs"), so no restriction is needed there.
+        dose = _pick_dose(med_rng, drug, count=1 if drug.category == "oral" else None)
+        strength = dosage = strength_span = dosage_span = None
+        if dose.strength is not None:
+            strength = dose.strength
             strength_span = b.add(strength)
             b.add(" ")
         else:
-            dosage = med_rng.choice(profile.dosages)
+            dosage = dose.dosage
             dosage_span = b.add(dosage)
             b.add(" ")
         route = med_rng.choice(profile.routes)
         route_span = b.add(route)
         b.add(" ")
-        frequency = med_rng.choice(all_frequencies(drug))
+        frequency = _pick_frequency(med_rng, drug, dose)
         frequency_span = b.add(frequency)
         b.add("\n")
         specs.append(
@@ -1118,6 +1319,22 @@ def main(argv: list[str] | None = None) -> None:
         "--invariance-base-documents", type=int, default=DEFAULT_INVARIANCE_BASE_DOCUMENTS
     )
     parser.add_argument(
+        "--list-min-medications",
+        type=int,
+        default=DEFAULT_LIST_MIN_MEDICATIONS,
+        help=(
+            "Minimum medications in a list-style family's primary list "
+            "(discharge_numbered_list, continue_stop_sections' CONTINUE section, "
+            "discharge_table, allergy_and_home_meds' home-meds section)."
+        ),
+    )
+    parser.add_argument(
+        "--list-max-medications",
+        type=int,
+        default=DEFAULT_LIST_MAX_MEDICATIONS,
+        help="Maximum medications in a list-style family's primary list.",
+    )
+    parser.add_argument(
         "--invariance-ages",
         type=int,
         nargs="+",
@@ -1181,11 +1398,12 @@ def main(argv: list[str] | None = None) -> None:
     ages = tuple(ages) if ages is not None else DEFAULT_INVARIANCE_AGES
     sexes = tuple(sexes) if sexes is not None else DEFAULT_INVARIANCE_SEXES
 
+    list_range = _ListFamilyRange(args.list_min_medications, args.list_max_medications)
     train_docs = generate_split(
-        args.seed, args.n_train_documents, TRAIN_FAMILIES, "train", "synth-train"
+        args.seed, args.n_train_documents, TRAIN_FAMILIES, "train", "synth-train", list_range
     )
     test_docs = generate_split(
-        args.seed, args.n_test_documents, TEST_FAMILIES, "test", "synth-test"
+        args.seed, args.n_test_documents, TEST_FAMILIES, "test", "synth-test", list_range
     )
     invariance_docs = generate_invariance(args.seed, args.invariance_base_documents, ages, sexes)
 

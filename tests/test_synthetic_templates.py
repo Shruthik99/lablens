@@ -13,8 +13,15 @@ from lablens.synthetic_templates import (
     TEMPLATE_FAMILIES,
     TEST_FAMILIES,
     TRAIN_FAMILIES,
-    all_frequencies,
+    all_dose_frequencies,
+    dedup_keys,
+    dose_frequencies,
+    dose_prn_frequencies,
+    exceeds_daily_max,
+    is_dose_prn_capable,
     is_prn_capable,
+    times_per_day,
+    usual_max_single_dose,
 )
 
 
@@ -98,13 +105,104 @@ def test_category_profiles_cover_every_category_used_by_the_pool():
     assert used_categories <= set(CATEGORY_PROFILES)
     for category, profile in CATEGORY_PROFILES.items():
         assert profile.routes, category
-        assert profile.dosages, category
 
 
-def test_every_pool_drug_has_at_least_one_frequency():
-    # A drug with neither frequencies nor prn_frequencies would be unrenderable.
+def test_every_pool_drug_has_at_least_one_dose():
     for drug in ALL_DRUGS:
-        assert all_frequencies(drug), drug
+        assert drug.doses, drug
+        for dose in drug.doses:
+            assert dose.dosage, (drug.generic, dose)
+            assert dose.form, (drug.generic, dose)
+            assert dose.count >= 1, (drug.generic, dose)
+
+
+def test_every_doses_strength_times_count_respects_the_drugs_own_ceiling():
+    # The regression this guards: a dose must never combine a strength and a count
+    # that together exceed this drug's own usual single-dose ceiling (see
+    # synthetic_templates.usual_max_single_dose) -- that was the "Doxycycline 100 mg
+    # 2 tablets" (200 mg, double the usual single dose) class of bug.
+    import re
+
+    numeric_re = re.compile(r"[-+]?\d*\.?\d+")
+
+    for drug in ALL_DRUGS:
+        ceiling = usual_max_single_dose(drug)
+        for dose in drug.doses:
+            if dose.strength is None or "%" in dose.strength:
+                continue  # no additive "total dose" concept for % concentrations
+            match = numeric_re.search(dose.strength)
+            assert match, (drug.generic, dose)
+            total = float(match.group()) * dose.count
+            assert ceiling is not None and total <= ceiling + 1e-9, (
+                drug.generic,
+                dose,
+                total,
+                ceiling,
+            )
+
+
+def test_no_dose_frequency_combination_exceeds_the_drugs_daily_max():
+    # The regression this guards: a dose and a frequency it's allowed to render with
+    # must never together exceed this drug's well-established max daily dose (e.g.
+    # acetaminophen's 4 g/day) -- checked at the MOST FREQUENT end of a ranged
+    # interval like "q4-6h PRN" (policy: the check is about what a patient *could*
+    # take, not what's typical).
+    checked_a_capped_drug = False
+    for drug in ALL_DRUGS:
+        for dose in drug.doses:
+            for frequency in all_dose_frequencies(drug, dose):
+                result = exceeds_daily_max(drug, dose, frequency)
+                if result is None:
+                    continue
+                checked_a_capped_drug = True
+                assert not result, (drug.generic, dose, frequency)
+    assert checked_a_capped_drug  # sanity: at least one drug actually has a cap
+
+
+def test_times_per_day_uses_the_most_frequent_end_of_a_ranged_interval():
+    assert times_per_day("q4-6h PRN") == times_per_day("q4h PRN") == 6
+    assert times_per_day("q6-8h PRN") == times_per_day("q6h PRN") == 4
+    assert times_per_day("PRN") is None  # no interval stated -- not checkable
+    assert times_per_day("as needed for allergic reaction") is None
+
+
+def test_fexofenadine_frequency_is_tied_to_its_own_strength_not_the_drug():
+    # Regression: 180 mg is once daily, 60 mg is BID -- a drug-level frequency pool
+    # shared across both strengths would wrongly allow "180 mg BID".
+    fexofenadine = next(d for d in GENERIC_POOL if d.generic == "fexofenadine")
+    by_strength = {dose.strength: dose for dose in fexofenadine.doses}
+    assert dose_frequencies(fexofenadine, by_strength["60 mg"]) == ("BID",)
+    assert dose_frequencies(fexofenadine, by_strength["180 mg"]) == ("daily",)
+
+
+def test_ipratropium_has_no_prn_frequency():
+    # Regression: ipratropium is a scheduled maintenance bronchodilator, not a
+    # rescue agent -- unlike albuterol, it must never be PRN-capable.
+    for drug in ALL_DRUGS:
+        if drug.generic == "ipratropium":
+            assert not is_prn_capable(drug), drug
+            for dose in drug.doses:
+                assert not is_dose_prn_capable(drug, dose), (drug, dose)
+                assert not dose_prn_frequencies(drug, dose), (drug, dose)
+
+
+def test_every_declared_drug_class_groups_at_least_two_drugs():
+    # A drug_class defined for only one drug restricts nothing -- either it's dead
+    # weight or a sibling was meant to share it and doesn't.
+    counts: dict[str, int] = {}
+    for drug in ALL_DRUGS:
+        if drug.drug_class:
+            counts[drug.drug_class] = counts.get(drug.drug_class, 0) + 1
+    for drug_class, count in counts.items():
+        assert count >= 2, (drug_class, count)
+
+
+def test_every_dose_has_at_least_one_resolvable_frequency():
+    # A dose with neither its own frequencies/prn_frequencies nor a drug-level
+    # default to fall back to would be unrenderable.
+    for drug in ALL_DRUGS:
+        for dose in drug.doses:
+            assert all_dose_frequencies(drug, dose), (drug.generic, dose)
 
 
 def test_prn_pool_spans_the_documented_indications_only():
@@ -127,7 +225,7 @@ def test_no_drug_has_overlapping_scheduled_and_prn_frequency_strings():
         assert set(drug.frequencies).isdisjoint(drug.prn_frequencies), drug
 
 
-def test_brand_pool_strengths_and_frequencies_match_their_generic():
+def test_brand_pool_doses_and_frequencies_match_their_generic():
     # A brand's dosing must be its own ingredient's real dosing, not re-guessed --
     # checked here so a future edit to one side can't silently drift from the other.
     generics_by_name: dict[str, list] = {}
@@ -140,11 +238,34 @@ def test_brand_pool_strengths_and_frequencies_match_their_generic():
         ]
         assert matches, (brand.brand, brand.generic, brand.category)
         generic_entry = matches[0]
-        assert set(brand.strengths) <= set(generic_entry.strengths) or (
-            not brand.strengths and not generic_entry.strengths
-        ), (brand.brand, brand.strengths, generic_entry.strengths)
+        brand_strengths = {dose.strength for dose in brand.doses}
+        generic_strengths = {dose.strength for dose in generic_entry.doses}
+        assert brand_strengths <= generic_strengths, (
+            brand.brand,
+            brand_strengths,
+            generic_strengths,
+        )
         assert set(brand.frequencies) <= set(generic_entry.frequencies), brand.brand
         assert set(brand.prn_frequencies) <= set(generic_entry.prn_frequencies), brand.brand
+        assert brand.drug_class == generic_entry.drug_class, (
+            brand.brand,
+            brand.drug_class,
+            generic_entry.drug_class,
+        )
+
+
+def test_dedup_keys_link_the_same_generic_across_different_categories():
+    # Regression: ciprofloxacin is both an oral antibiotic (drug_class
+    # "oral_antibiotic") and an otic drop (drug_class None). Deduplicating only by
+    # drug_class would let both appear in one document as if they were unrelated
+    # drugs; dedup_keys must still link them via their shared generic name.
+    oral_cipro = next(
+        d for d in GENERIC_POOL if d.generic == "ciprofloxacin" and d.category == "oral"
+    )
+    otic_cipro = next(
+        d for d in GENERIC_POOL if d.generic == "ciprofloxacin" and d.category == "otic"
+    )
+    assert dedup_keys(oral_cipro) & dedup_keys(otic_cipro)
 
 
 def test_ophthalmic_and_otic_routes_are_distinct_from_oral_routes():
