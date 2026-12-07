@@ -7,7 +7,21 @@
   "pool": {
     "total_notes": 30000,
     "held_out_skipped": 25,
-    "eligible": 29975
+    "duplicates_skipped": 5644,
+    "eligible": 24331
+  },
+  "deduplication": {
+    "normalization": "casefold and collapse whitespace only; punctuation preserved",
+    "representative": "first row position in the dataset's original, unshuffled load order",
+    "note_column": "note",
+    "before": 30000,
+    "after": 24348,
+    "duplicates_dropped": 5652,
+    "largest_group": 5,
+    "group_size_counts": {
+      "1": 22935,
+      "5": 1413
+    }
   },
   "held_out_exclusion": {
     "reserved_indexes": 25,
@@ -17,60 +31,60 @@
   },
   "fields": {
     "age": {
-      "missing": 416,
-      "unparseable": 44,
-      "missing_rate": 0.013878231859883235,
-      "unparseable_rate": 0.0014678899082568807
+      "missing": 321,
+      "unparseable": 36,
+      "missing_rate": 0.013193045908511775,
+      "unparseable_rate": 0.001479593933664872
     },
     "sex": {
-      "missing": 596,
-      "unrecognized": 74,
-      "missing_rate": 0.01988323603002502,
-      "unrecognized_rate": 0.002468723936613845
+      "missing": 461,
+      "unrecognized": 64,
+      "missing_rate": 0.0189470223172085,
+      "unrecognized_rate": 0.002630389215404217
     }
   },
   "age_group_counts": {
-    "0-17": 4265,
-    "18-44": 10282,
-    "45-64": 8829,
-    "65-79": 4985,
-    "80+": 1154,
-    "unknown": 460
+    "0-17": 3526,
+    "18-44": 8444,
+    "45-64": 7093,
+    "65-79": 3999,
+    "80+": 912,
+    "unknown": 357
   },
   "sex_counts": {
-    "female": 14017,
-    "male": 15288,
-    "other": 74,
-    "unknown": 596
+    "female": 11359,
+    "male": 12447,
+    "other": 64,
+    "unknown": 461
   },
   "strata_counts": {
-    "0-17|female": 1969,
-    "0-17|male": 2253,
+    "0-17|female": 1597,
+    "0-17|male": 1890,
     "0-17|other": 24,
-    "0-17|unknown": 19,
-    "18-44|female": 5246,
-    "18-44|male": 4912,
+    "0-17|unknown": 15,
+    "18-44|female": 4304,
+    "18-44|male": 4036,
     "18-44|other": 13,
-    "18-44|unknown": 111,
-    "45-64|female": 4023,
-    "45-64|male": 4747,
-    "45-64|other": 18,
-    "45-64|unknown": 41,
-    "65-79|female": 2149,
-    "65-79|male": 2820,
-    "65-79|other": 11,
+    "18-44|unknown": 91,
+    "45-64|female": 3217,
+    "45-64|male": 3836,
+    "45-64|other": 12,
+    "45-64|unknown": 28,
+    "65-79|female": 1755,
+    "65-79|male": 2232,
+    "65-79|other": 7,
     "65-79|unknown": 5,
-    "80+|female": 610,
-    "80+|male": 530,
+    "80+|female": 470,
+    "80+|male": 431,
     "80+|other": 8,
-    "80+|unknown": 6,
-    "unknown|female": 20,
-    "unknown|male": 26,
-    "unknown|unknown": 414
+    "80+|unknown": 3,
+    "unknown|female": 16,
+    "unknown|male": 22,
+    "unknown|unknown": 319
   },
   "unknown_rate": {
-    "age_group": 0.015346121768140117,
-    "sex": 0.01988323603002502
+    "age_group": 0.014672639842176647,
+    "sex": 0.0189470223172085
   },
   "imputation": "none; unknown is an explicit category"
 }

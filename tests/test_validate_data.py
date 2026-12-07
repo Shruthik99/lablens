@@ -4,9 +4,11 @@ from lablens.validate_data import (
     validate_ade_sentences,
     validate_ade_split,
     validate_glaucoma_sentences,
+    validate_mixed_is_superset_of_real,
     validate_synthetic_documents,
     validate_synthetic_manifest,
     validate_t5_file,
+    validate_t5_split_disjoint,
 )
 
 
@@ -45,6 +47,52 @@ def test_validate_t5_file_flags_unparseable_target(tmp_path):
 
     assert len(violations) == 1
     assert "does not parse" in violations[0]
+
+
+def _write_split(tmp_path, train_inputs, val_inputs):
+    train = tmp_path / "train.jsonl"
+    val = tmp_path / "val.jsonl"
+    _write_lines(train, [json.dumps({"input": t, "target": "none"}) for t in train_inputs])
+    _write_lines(val, [json.dumps({"input": t, "target": "none"}) for t in val_inputs])
+    return train, val
+
+
+def test_validate_t5_split_disjoint_passes_for_disjoint_splits(tmp_path):
+    train, val = _write_split(tmp_path, ["note a", "note b"], ["note c"])
+
+    assert validate_t5_split_disjoint(train, val) == []
+
+
+def test_validate_t5_split_disjoint_flags_a_shared_example(tmp_path):
+    train, val = _write_split(tmp_path, ["note a", "note b"], ["note c", "note b"])
+
+    violations = validate_t5_split_disjoint(train, val)
+
+    assert len(violations) == 1
+    assert "val.jsonl:2" in violations[0]
+    assert "train.jsonl:2" in violations[0]
+
+
+def test_validate_t5_split_disjoint_ignores_case_and_whitespace(tmp_path):
+    """Same note, different spacing/case is still the same note in both splits."""
+    train, val = _write_split(tmp_path, ["Note  A"], ["note a"])
+
+    assert len(validate_t5_split_disjoint(train, val)) == 1
+
+
+def test_validate_t5_split_disjoint_never_echoes_example_text(tmp_path):
+    train, val = _write_split(tmp_path, ["secret note text"], ["secret note text"])
+
+    violations = validate_t5_split_disjoint(train, val)
+
+    assert len(violations) == 1
+    assert "secret note text" not in violations[0]
+
+
+def test_validate_t5_split_disjoint_defers_to_validate_t5_file_on_a_missing_file(tmp_path):
+    train, _ = _write_split(tmp_path, ["note a"], [])
+
+    assert validate_t5_split_disjoint(train, tmp_path / "missing.jsonl") == []
 
 
 def test_validate_t5_file_flags_missing_file(tmp_path):
@@ -327,3 +375,57 @@ def test_validate_synthetic_manifest_flags_missing_file(tmp_path):
 
     assert len(violations) == 1
     assert "does not exist" in violations[0]
+
+
+def _write_t5(path, pairs):
+    _write_lines(path, [json.dumps({"input": i, "target": t}) for i, t in pairs])
+
+
+def test_mixed_superset_passes_when_the_mix_is_real_plus_synthetic(tmp_path):
+    real = tmp_path / "train.jsonl"
+    mixed = tmp_path / "mixed.jsonl"
+    _write_t5(real, [("note a", "none"), ("note b", "none")])
+    _write_t5(mixed, [("note a", "none"), ("note b", "none"), ("synthetic doc", "drug: HCTZ")])
+
+    assert validate_mixed_is_superset_of_real(real, mixed) == []
+
+
+def test_mixed_superset_flags_a_dropped_real_example(tmp_path):
+    real = tmp_path / "train.jsonl"
+    mixed = tmp_path / "mixed.jsonl"
+    _write_t5(real, [("note a", "none"), ("note b", "none")])
+    _write_t5(mixed, [("note a", "none"), ("synthetic doc", "drug: HCTZ")])
+
+    violations = validate_mixed_is_superset_of_real(real, mixed)
+
+    assert len(violations) == 1
+    assert "1 of the 2 examples" in violations[0]
+
+
+def test_mixed_superset_flags_an_altered_target(tmp_path):
+    """A real example whose target changed is not the same training signal, even though
+    its input still matches."""
+    real = tmp_path / "train.jsonl"
+    mixed = tmp_path / "mixed.jsonl"
+    _write_t5(real, [("note a", "drug: metformin")])
+    _write_t5(mixed, [("note a", "drug: metoprolol")])
+
+    assert len(validate_mixed_is_superset_of_real(real, mixed)) == 1
+
+
+def test_mixed_superset_never_echoes_example_text(tmp_path):
+    real = tmp_path / "train.jsonl"
+    mixed = tmp_path / "mixed.jsonl"
+    _write_t5(real, [("secret note text", "none")])
+    _write_t5(mixed, [("something else", "none")])
+
+    violations = validate_mixed_is_superset_of_real(real, mixed)
+
+    assert "secret note text" not in violations[0]
+
+
+def test_mixed_superset_defers_on_a_missing_file(tmp_path):
+    real = tmp_path / "train.jsonl"
+    _write_t5(real, [("note a", "none")])
+
+    assert validate_mixed_is_superset_of_real(real, tmp_path / "missing.jsonl") == []

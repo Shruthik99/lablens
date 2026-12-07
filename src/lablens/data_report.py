@@ -99,7 +99,11 @@ def compute_glaucoma_stats(original_path: Path, deduplicated_path: Path) -> dict
 
 
 def compute_synthetic_stats(
-    train_path: Path, test_path: Path, invariance_path: Path, manifest_path: Path
+    train_path: Path,
+    test_path: Path,
+    invariance_path: Path,
+    manifest_path: Path,
+    abbrev_path: Path | None = None,
 ) -> dict[str, Any]:
     """Counts-only summary of the generated synthetic documents (assumes `validate`
     already ran; skips anything unparseable silently). No document text appears in the
@@ -107,6 +111,7 @@ def compute_synthetic_stats(
     train = load_jsonl(train_path)
     test = load_jsonl(test_path)
     invariance = load_jsonl(invariance_path)
+    abbrev = load_jsonl(abbrev_path) if abbrev_path is not None and abbrev_path.exists() else []
 
     def _counts(docs: list[dict[str, Any]]) -> dict[str, Any]:
         by_family: dict[str, int] = {}
@@ -131,6 +136,7 @@ def compute_synthetic_stats(
             "documents": len(invariance),
             "groups": len({d["invariance_group"] for d in invariance}),
         },
+        "abbrev": _counts(abbrev),
         "seed": manifest.get("seed"),
         "pool_sha256": manifest.get("pool_sha256"),
     }
@@ -161,6 +167,7 @@ def main(argv: list[str] | None = None) -> None:
             args.synthetic_dir / "documents_test.jsonl",
             args.synthetic_dir / "invariance.jsonl",
             args.synthetic_dir / "manifest.json",
+            args.synthetic_dir / "documents_abbrev.jsonl",
         ),
         "hf_revisions": {
             "ade_corpus_v2": args.ade_revision,

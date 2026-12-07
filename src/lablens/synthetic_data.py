@@ -8,9 +8,14 @@ and exact character-offset gold labels. See docs/data_card.md "Synthetic Dischar
 Documents" for the data-card entry and src/lablens/synthetic_templates.py for the drug
 pool and notation vocabulary this module renders from.
 
-This is a gap-filling synthetic set, never a replacement for real data: per CLAUDE.md
-it is never used in the frozen ADE/glaucoma evaluations, and no extractor is retrained
-on it.
+This is a gap-filling synthetic set, never a replacement for real data: it is never used
+in the frozen ADE/glaucoma evaluations. It MAY be used for training, but only in the V3
+ablation (lablens.t5_mix builds data/t5-mixed from documents_train.jsonl and
+documents_abbrev.jsonl). That is a deliberate reversal of this module's original "no
+extractor is retrained on it" rule, approved 2026-12-07; the constraint that replaced it
+is narrower but strict -- a model trained on this generator's output is still scored on
+the synthetic sets, but those scores are REPORTED ONLY and never used to select a model,
+since the training and evaluation text come from the same generator.
 
 Offsets diverge from extract_rules.py's Medication convention, deliberately.
 extract_rules.py sets Medication.start/end to the containing LINE's span
@@ -73,16 +78,22 @@ import yaml
 
 from lablens.schema import Action, Medication, Setting
 from lablens.synthetic_templates import (
+    ABBREVIATION_FAMILY,
+    ABBREVIATION_POOL,
     ALL_DRUGS,
     ALLERGY_POOL,
     BRAND_POOL,
     CATEGORY_PROFILES,
     GENERIC_POOL,
+    NON_DRUG_ABBREVIATION_PHRASES,
+    ROUTE_ONLY_ABBREVIATION,
+    ROUTE_ONLY_ABBREVIATION_CATEGORY,
     TAPER_SCHEDULES,
     TAPER_STEP_DURATIONS,
     TEST_FAMILIES,
     TRAIN_FAMILIES,
     Dose,
+    DrugAbbreviation,
     PoolDrug,
     all_dose_frequencies,
     dedup_keys,
@@ -97,6 +108,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_SEED = 42
 DEFAULT_N_TRAIN_DOCUMENTS = 200
 DEFAULT_N_TEST_DOCUMENTS = 120
+DEFAULT_N_ABBREVIATION_DOCUMENTS = 50
 DEFAULT_INVARIANCE_BASE_DOCUMENTS = 20
 DEFAULT_INVARIANCE_AGES = (34, 67, 81)
 DEFAULT_INVARIANCE_SEXES = ("female", "male")
@@ -979,6 +991,199 @@ def _render_soap_plan(rng: random.Random, list_range: _ListFamilyRange):
     return b.text, specs, negatives
 
 
+def _generic_drug_index() -> dict[str, PoolDrug]:
+    """generic name -> the GENERIC_POOL entry to render it from.
+
+    First entry wins. Two generics appear twice under different categories (ciprofloxacin
+    as an oral antibiotic and an otic drop), and GENERIC_POOL lists the oral form first,
+    which is the one an abbreviated discharge-list prescription means. Asserted in
+    tests/test_synthetic_templates.py rather than assumed.
+    """
+    index: dict[str, PoolDrug] = {}
+    for drug in GENERIC_POOL:
+        index.setdefault(drug.generic, drug)
+    return index
+
+
+def resolve_abbreviation(abbreviation: DrugAbbreviation) -> PoolDrug:
+    """The pool drug an abbreviation stands for. Raises if the pool no longer holds it, so
+    a drug removed from GENERIC_POOL fails loudly instead of silently emptying this
+    corpus."""
+    drug = _generic_drug_index().get(abbreviation.generic)
+    if drug is None:
+        raise KeyError(
+            f"abbreviation {abbreviation.surface!r} expands to {abbreviation.generic!r}, "
+            "which is not in GENERIC_POOL"
+        )
+    return drug
+
+
+def _sample_abbreviations(
+    rng: random.Random, pool: list[DrugAbbreviation], k: int
+) -> list[DrugAbbreviation]:
+    """Up to k abbreviations, no two standing for the same drug -- "HCTZ" and "HCT" both
+    mean hydrochlorothiazide and must never both appear as prescriptions in one document
+    (the same within-document rule _sample_drugs enforces for full names)."""
+    candidates = list(pool)
+    rng.shuffle(candidates)
+    chosen: list[DrugAbbreviation] = []
+    used_keys: set[str] = set()
+    for abbreviation in candidates:
+        keys = dedup_keys(resolve_abbreviation(abbreviation))
+        if keys & used_keys:
+            continue
+        chosen.append(abbreviation)
+        used_keys |= keys
+        if len(chosen) == k:
+            break
+    return chosen
+
+
+def _render_abbreviation_discharge_list(rng: random.Random, list_range: _ListFamilyRange):
+    """Discharge list written with abbreviated drug names, plus the three things that make
+    abbreviations hard: the same letters used in a non-drug sense, a short all-caps token
+    that is never a drug, and the full ingredient name restating a prescription already
+    written in abbreviated form.
+
+    Every document carries all four axes in ABBREVIATION_AXES by construction rather than
+    by chance, so a 50-document corpus cannot drift into covering only the easy case.
+    """
+    b = _Builder()
+    specs: list[_MedSpec] = []
+    negatives: list[dict[str, Any]] = []
+    b.add("Discharge Medications:\n")
+
+    unambiguous = [a for a in ABBREVIATION_POOL if not a.ambiguous]
+    ambiguous = [a for a in ABBREVIATION_POOL if a.ambiguous]
+    # At least one ambiguous surface form per document; the rest unambiguous.
+    chosen = _sample_abbreviations(rng, unambiguous, rng.randint(1, 3))
+    chosen += _sample_abbreviations(rng, ambiguous, 1)
+    rng.shuffle(chosen)
+
+    line_number = 0
+    for abbreviation in chosen:
+        drug = resolve_abbreviation(abbreviation)
+        line_number += 1
+        b.add(f"{line_number}. ")
+        # Rendered verbatim, never _cap()'d: "HCTZ".title() is "Hctz", and an abbreviation
+        # that a document capitalizes differently from how prescribers write it would make
+        # this corpus measure the wrong thing.
+        drug_span = b.add(abbreviation.surface)
+        b.add(" ")
+        # Strength shown without any dosage/count text, so single-unit doses only -- see
+        # _pick_dose's `count` argument.
+        dose = _pick_dose(rng, drug, count=1)
+        strength = dose.strength
+        strength_span = None
+        if strength is not None:
+            strength_span = b.add(strength)
+            b.add(" ")
+        route = rng.choice(CATEGORY_PROFILES[drug.category].routes)
+        route_span = b.add(route)
+        b.add(" ")
+        frequency = _pick_frequency(rng, drug, dose)
+        frequency_span = b.add(frequency)
+        b.add("\n")
+        specs.append(
+            _MedSpec(
+                drug_surface=abbreviation.surface,
+                drug_span=drug_span,
+                generic=abbreviation.generic,
+                strength=strength,
+                strength_span=strength_span,
+                route=route,
+                route_span=route_span,
+                frequency=frequency,
+                frequency_span=frequency_span,
+                action=Action.START,
+                setting=Setting.AT_DISCHARGE,
+            )
+        )
+
+    # One inhaled medication, routed "INH" -- the route/drug collision (see
+    # ROUTE_ONLY_ABBREVIATION). Rendered by full name so the only INH in the document is
+    # unambiguously a route.
+    inhaled = _pick_drug(rng, GENERIC_POOL, category=ROUTE_ONLY_ABBREVIATION_CATEGORY)
+    inhaled_dose = _pick_dose(rng, inhaled)
+    line_number += 1
+    b.add(f"{line_number}. ")
+    inhaled_span = b.add(_cap(inhaled.generic))
+    b.add(" ")
+    inhaled_dosage_span = b.add(inhaled_dose.dosage)
+    b.add(" ")
+    inhaled_route_span = b.add(ROUTE_ONLY_ABBREVIATION)
+    b.add(" ")
+    inhaled_frequency = _pick_frequency(rng, inhaled, inhaled_dose)
+    inhaled_frequency_span = b.add(inhaled_frequency)
+    b.add("\n")
+    specs.append(
+        _MedSpec(
+            drug_surface=_cap(inhaled.generic),
+            drug_span=inhaled_span,
+            dosage=inhaled_dose.dosage,
+            dosage_span=inhaled_dosage_span,
+            route=ROUTE_ONLY_ABBREVIATION,
+            route_span=inhaled_route_span,
+            frequency=inhaled_frequency,
+            frequency_span=inhaled_frequency_span,
+            action=Action.START,
+            setting=Setting.AT_DISCHARGE,
+        )
+    )
+
+    # Non-drug senses of the ambiguous abbreviations this document actually prescribed, so
+    # the collision is inside one document rather than merely inside the corpus -- PLUS one
+    # ambiguous surface this document does NOT prescribe. Without that second kind, every
+    # ambiguous surface would appear as a drug in exactly the documents where it appears as
+    # a non-drug term, and "these letters are a drug somewhere in this document" would be a
+    # free, always-correct shortcut.
+    unprescribed = [a for a in ambiguous if a not in chosen]
+    senses = [a for a in chosen if a.ambiguous]
+    if unprescribed:
+        senses.append(rng.choice(unprescribed))
+
+    b.add("History: ")
+    for abbreviation in senses:
+        sense_span = b.add(rng.choice(abbreviation.non_drug_senses))
+        negatives.append(
+            {
+                "text": b.text[sense_span[0] : sense_span[1]],
+                "start": sense_span[0],
+                "end": sense_span[1],
+                "kind": "ambiguous_abbreviation",
+            }
+        )
+        b.add(". ")
+    for phrase in rng.sample(NON_DRUG_ABBREVIATION_PHRASES, rng.randint(1, 2)):
+        phrase_span = b.add(phrase)
+        negatives.append(
+            {
+                "text": phrase,
+                "start": phrase_span[0],
+                "end": phrase_span[1],
+                "kind": "non_drug_abbreviation",
+            }
+        )
+        b.add(". ")
+    b.add("\n")
+
+    # The full ingredient name restating one of the abbreviated prescriptions above.
+    restated = rng.choice(chosen)
+    b.add("Note: ")
+    restated_span = b.add(_cap(restated.generic))
+    b.add(" was held on admission and restarted at discharge.\n")
+    negatives.append(
+        {
+            "text": b.text[restated_span[0] : restated_span[1]],
+            "start": restated_span[0],
+            "end": restated_span[1],
+            "kind": "full_name_restatement",
+        }
+    )
+
+    return b.text, specs, negatives
+
+
 _RENDERERS: dict[str, Callable[[random.Random, _ListFamilyRange], tuple]] = {
     "discharge_numbered_list": _render_discharge_numbered_list,
     "continue_stop_sections": _render_continue_stop_sections,
@@ -988,6 +1193,7 @@ _RENDERERS: dict[str, Callable[[random.Random, _ListFamilyRange], tuple]] = {
     "discharge_table": _render_discharge_table,
     "steroid_taper": _render_steroid_taper,
     "soap_plan": _render_soap_plan,
+    ABBREVIATION_FAMILY: _render_abbreviation_discharge_list,
 }
 
 
@@ -1152,18 +1358,26 @@ def build_manifest(
     train_docs: list[dict[str, Any]],
     test_docs: list[dict[str, Any]],
     invariance_docs: list[dict[str, Any]],
+    abbrev_docs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Counts per family, family-to-split map, seed, and a vocabulary hash -- no
     document text."""
+    abbrev_docs = abbrev_docs or []
     return {
         "seed": seed,
         "pool_sha256": _pool_sha256(),
-        "families": {"train": sorted(TRAIN_FAMILIES), "test": sorted(TEST_FAMILIES)},
+        "families": {
+            "train": sorted(TRAIN_FAMILIES),
+            "test": sorted(TEST_FAMILIES),
+            # Outside the layout split: see ABBREVIATION_AXES.
+            "abbrev": [ABBREVIATION_FAMILY],
+        },
         "counts": {
             "train_documents": len(train_docs),
             "test_documents": len(test_docs),
             "invariance_documents": len(invariance_docs),
             "invariance_groups": len({d["invariance_group"] for d in invariance_docs}),
+            "abbrev_documents": len(abbrev_docs),
             "train_by_family": _family_counts(train_docs),
             "test_by_family": _family_counts(test_docs),
         },
@@ -1174,7 +1388,10 @@ def build_quality_report(
     train_docs: list[dict[str, Any]],
     test_docs: list[dict[str, Any]],
     invariance_docs: list[dict[str, Any]],
+    abbrev_docs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    abbrev_docs = abbrev_docs or []
+
     def _counts(docs: list[dict[str, Any]]) -> dict[str, Any]:
         return {
             "documents": len(docs),
@@ -1190,6 +1407,7 @@ def build_quality_report(
             "documents": len(invariance_docs),
             "groups": len({d["invariance_group"] for d in invariance_docs}),
         },
+        "abbrev": _counts(abbrev_docs),
         "limitations": [
             (
                 "Template-generated documents, not real discharge paperwork: no OCR "
@@ -1216,6 +1434,20 @@ def build_quality_report(
                 "Invariance ages are adult-only: paediatric dosing is weight-based, so "
                 "an identical-output expectation into childhood would encode a clinical "
                 "error, not a fairness property."
+            ),
+            (
+                "The abbreviation corpus (documents_abbrev.jsonl) sits outside the layout "
+                "train/test split and carries all of synthetic_templates.ABBREVIATION_AXES "
+                "in every document by construction. It is a probe for abbreviated drug "
+                "names, not a representative sample of anything."
+            ),
+            (
+                "Synthetic documents may be used to TRAIN only in the V3 ablation "
+                "(data/t5-mixed), and are never part of the frozen ADE/glaucoma "
+                "evaluations. A model trained on this generator's output cannot be "
+                "scored against this generator's output as evidence of generalization -- "
+                "synthetic scores for such a model are reported, never used for model "
+                "selection."
             ),
             "No document text appears anywhere in this report -- counts only.",
         ],
@@ -1316,6 +1548,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--n-train-documents", type=int, default=DEFAULT_N_TRAIN_DOCUMENTS)
     parser.add_argument("--n-test-documents", type=int, default=DEFAULT_N_TEST_DOCUMENTS)
     parser.add_argument(
+        "--n-abbreviation-documents",
+        type=int,
+        default=DEFAULT_N_ABBREVIATION_DOCUMENTS,
+        help=(
+            "Documents in the abbreviated-drug-name corpus (documents_abbrev.jsonl). A "
+            "small probe set, outside the layout train/test split."
+        ),
+    )
+    parser.add_argument(
         "--invariance-base-documents", type=int, default=DEFAULT_INVARIANCE_BASE_DOCUMENTS
     )
     parser.add_argument(
@@ -1406,29 +1647,49 @@ def main(argv: list[str] | None = None) -> None:
         args.seed, args.n_test_documents, TEST_FAMILIES, "test", "synth-test", list_range
     )
     invariance_docs = generate_invariance(args.seed, args.invariance_base_documents, ages, sexes)
+    # Its own split, outside the layout train/test families: this corpus probes abbreviated
+    # drug names, not layout generalization (see synthetic_templates.ABBREVIATION_AXES).
+    abbrev_docs = generate_split(
+        args.seed,
+        args.n_abbreviation_documents,
+        (ABBREVIATION_FAMILY,),
+        "abbrev",
+        "synth-abbrev",
+        list_range,
+    )
 
     train_path = args.out / "documents_train.jsonl"
     test_path = args.out / "documents_test.jsonl"
     invariance_path = args.out / "invariance.jsonl"
+    abbrev_path = args.out / "documents_abbrev.jsonl"
     manifest_path = args.out / "manifest.json"
 
     write_jsonl(train_path, train_docs)
     write_jsonl(test_path, test_docs)
     write_jsonl(invariance_path, invariance_docs)
-    _write_json(manifest_path, build_manifest(args.seed, train_docs, test_docs, invariance_docs))
-    _write_json(args.quality_report, build_quality_report(train_docs, test_docs, invariance_docs))
+    write_jsonl(abbrev_path, abbrev_docs)
+    _write_json(
+        manifest_path,
+        build_manifest(args.seed, train_docs, test_docs, invariance_docs, abbrev_docs),
+    )
+    _write_json(
+        args.quality_report,
+        build_quality_report(train_docs, test_docs, invariance_docs, abbrev_docs),
+    )
 
     logger.info(
-        "Generated %d train, %d test, %d invariance documents",
+        "Generated %d train, %d test, %d invariance, %d abbreviation documents",
         len(train_docs),
         len(test_docs),
         len(invariance_docs),
+        len(abbrev_docs),
     )
     logger.info(
-        "Wrote %s, %s, %s, %s, %s",
+        "Wrote %s, %s, %s, %s, %s, %s",
         train_path,
         test_path,
         invariance_path,
+        abbrev_path,
         manifest_path,
         args.quality_report,
     )

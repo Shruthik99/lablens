@@ -16,6 +16,14 @@ glaucoma:
 synthetic:
   n_train_documents: 200
   n_test_documents: 120
+  # Abbreviated-drug-name probe corpus (data/synthetic/documents_abbrev.jsonl). Small and
+  # deliberately not grown with the other two: it exists to exercise a handful of specific
+  # phenomena (abbreviated prescriptions, ambiguous abbreviations in drug and non-drug
+  # context, abbreviation/full-name co-occurrence, INH-as-route), each of which every
+  # document carries by construction, so more documents buy repetition rather than
+  # coverage. Sits OUTSIDE the layout train/test split -- see
+  # synthetic_templates.ABBREVIATION_AXES.
+  n_abbreviation_documents: 50
   seed: 42
   # Families rendered only into documents_test.jsonl -- a layout-generalization
   # held-out set. Listed here rather than hard-coded in synthetic_templates.py so
@@ -42,13 +50,32 @@ synthetic:
     ages: [34, 67, 81]
     sexes: [female, male]
 
+# The V3 training mix (lablens.t5_mix -> data/t5-mixed). V2 trains on data/t5 (real only);
+# V3 trains on that same file plus a small synthetic share, so the mix is the only
+# deliberate difference between the two runs.
+t5_mix:
+  # One synthetic example per four real ones. Small on purpose: the synthetic corpus is
+  # there to cover notation the real weak labels never show (abbreviated drug names above
+  # all), not to become the training distribution. Changing this changes the DVC-tracked
+  # data/t5-mixed, so it is a reviewed value like bias.sampling.strategy.
+  synthetic_to_real: 0.25
+  # How many of the 50 abbreviation documents may enter the mix. The remaining 20 are
+  # never trained on, so the mixed model can still be reported against an abbreviation set
+  # it has not seen. A positional split (generate_split is append-only), so growing the
+  # corpus never moves a document across this boundary.
+  n_abbreviation_train_documents: 30
+
 bias:
-  # Sampling strategy for prepare_t5_data. "random" is the original behaviour and the
-  # default: changing it changes the DVC-tracked train/val.jsonl, so it is an explicit,
-  # reviewed decision rather than something that drifts. "proportional" matches the pool's
-  # age-group/sex shares; "balanced" targets equal counts per stratum.
+  # Sampling strategy for prepare_t5_data. "random" was the original behaviour; changing it
+  # changes the DVC-tracked train/val.jsonl, so it is an explicit, reviewed decision rather
+  # than something that drifts. "proportional" matches the pool's age-group/sex shares;
+  # "balanced" targets equal counts per stratum. Set to "proportional" for the Phase 3
+  # rebuild: it makes the training sample mirror the eligible pool's age/sex composition.
+  # This is a statement about the DATA RECIPE only -- both evaluation sets are
+  # demographics-free, so no fairness or accuracy claim follows from it (see
+  # bias_representation.build_mitigation_report and docs/bias.md).
   sampling:
-    strategy: random
+    strategy: proportional
     strata: [age_group, sex]
 
   # Age-group cut points in years. Conventional adult/working-age/older bands rather than
@@ -86,18 +113,27 @@ data_quality:
   result_format: BASIC
 
   # Thresholds below were derived by running `make data-quality-baseline` once against
-  # the real pinned data (2026-12-02) and reading reports/data_quality/stats/*_stats.json
+  # the real pinned data and reading reports/data_quality/stats/*_stats.json
   # (counts/quantiles only, never text) -- not hand-tuned to "just pass". Length bounds
   # use observed_min * 0.85 (floored) / observed_max * 1.15 (ceiled); count-style max
   # bounds use observed_max + 2 (relative margins are unstable for small integers).
+  #
+  # The t5 block below was re-derived on 2026-12-07, after the Phase 3 rebuild changed the
+  # training data deliberately (pool deduplication + proportional stratified sampling --
+  # see docs/bias.md). Re-derived with the same formula against the new observed stats, not
+  # widened to accommodate a failure: the old bounds still passed at the time, but
+  # n_medications_max had been left with exactly zero headroom (observed max had risen from
+  # 9 to 11 against a bound of 11). Note input_length_max moved DOWN: the formula tracks the
+  # data in both directions rather than only loosening. Every other dataset's block is
+  # untouched and still carries its original 2026-12-02 derivation.
   t5:
     input_length_min: 1518 # observed min=1787, margin -15% (1787*0.85=1518.95, floored)
-    input_length_max: 2704 # observed max=2351, margin +15% (2351*1.15=2703.65, ceiled)
+    input_length_max: 2678 # observed max=2328, margin +15% (2328*1.15=2677.2, ceiled)
     target_length_min: 7 # observed min=9, margin -15% (9*0.85=7.65, floored)
     target_length_max: 633 # observed max=550, margin +15% (550*1.15=632.5, ceiled)
     n_medications_min: 0 # "none" targets parse to 0 medications; legitimately valid
     # even though every example in the current 500-note sample happens to have >=1
-    n_medications_max: 11 # observed max=9, margin +2 (small-integer buffer)
+    n_medications_max: 13 # observed max=11, margin +2 (small-integer buffer)
 
   ade:
     text_length_min: 14 # observed min=17, margin -15% (17*0.85=14.45, floored)

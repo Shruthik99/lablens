@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from lablens.note_dedup import DedupStats, resolve_duplicate_ids
 from lablens.prepare_t5_data import NOTES_DATASET, NOTES_REVISION, _loose_json
 from lablens.splits import HELD_OUT_NOTE_INDEXES, resolve_held_out_ids
 
@@ -279,6 +280,7 @@ class PoolStats:
 
     total_notes: int = 0
     held_out_skipped: int = 0
+    duplicates_skipped: int = 0
     age_missing: int = 0
     age_unparseable: int = 0
     sex_missing: int = 0
@@ -287,10 +289,11 @@ class PoolStats:
     sex_counts: Counter = field(default_factory=Counter)
     strata_counts: Counter = field(default_factory=Counter)
     note_indexes: list[int] = field(default_factory=list)
+    dedup: DedupStats | None = None
 
     @property
     def eligible(self) -> int:
-        return self.total_notes - self.held_out_skipped
+        return self.total_notes - self.held_out_skipped - self.duplicates_skipped
 
 
 def record_note(stats: PoolStats, summary_raw: Any, idx: int | None = None) -> tuple[str, str]:
@@ -322,30 +325,46 @@ def scan_pool(
     notes_revision: str | None = None,
     limit: int | None = None,
     keep_indexes: bool = False,
+    deduplicate: bool = True,
 ) -> PoolStats:
-    """One demographics-only pass over the eligible pool (all notes minus the held-out set).
+    """One demographics-only pass over the eligible pool (all notes minus the held-out set
+    and, with deduplicate=True, minus every content duplicate of an earlier note).
 
     Deliberately cheap: it parses the summary JSON and nothing else -- no tokenizer, no rules
-    extraction -- so it can cover all 30k notes in seconds. Held-out notes are skipped here
-    exactly as prepare_t5_data skips them, so the pool this describes is the pool that
-    sampling actually draws from.
+    extraction -- so it can cover all 30k notes in seconds. Held-out and duplicate notes are
+    skipped here exactly as prepare_t5_data skips them, so the pool this describes is the pool
+    that sampling actually draws from.
+
+    Deduplication runs across the WHOLE dataset, held-out notes included, so a training note
+    whose text duplicates a reserved evaluation note is dropped rather than kept: the held-out
+    note is the earlier position in some groups, and letting its twin stay would put evaluation
+    content back into training through the side door.
     """
     from datasets import load_dataset
 
     dataset = load_dataset(NOTES_DATASET, split="train", revision=notes_revision or NOTES_REVISION)
     held_out_ids = resolve_held_out_ids(dataset)
+
     stats = PoolStats()
+    duplicate_ids: frozenset[str] = frozenset()
+    if deduplicate:
+        stats.dedup = DedupStats()
+        duplicate_ids = resolve_duplicate_ids(dataset, stats=stats.dedup)
+
     for row in dataset:
-        # Deliberately the same predicate prepare_t5_data uses, so this describes the pool
-        # that sampling actually draws from rather than an idealized one.
+        # Deliberately the same predicates prepare_t5_data uses, in the same order, so this
+        # describes the pool that sampling actually draws from rather than an idealized one.
         if row["idx"] in held_out_ids:
             stats.held_out_skipped += 1
+            continue
+        if row["idx"] in duplicate_ids:
+            stats.duplicates_skipped += 1
             continue
         stats.total_notes += 1
         record_note(stats, row["summary"], idx=row["idx"] if keep_indexes else None)
         if limit is not None and stats.total_notes >= limit:
             break
-    stats.total_notes += stats.held_out_skipped
+    stats.total_notes += stats.held_out_skipped + stats.duplicates_skipped
     _warn_if_held_out_exclusion_is_incomplete(stats)
     return stats
 
@@ -390,8 +409,14 @@ def build_validation_report(stats: PoolStats, notes_revision: str) -> dict[str, 
         "pool": {
             "total_notes": stats.total_notes,
             "held_out_skipped": stats.held_out_skipped,
+            "duplicates_skipped": stats.duplicates_skipped,
             "eligible": eligible,
         },
+        "deduplication": (
+            stats.dedup.as_report()
+            if stats.dedup is not None
+            else {"enabled": False, "note": "pool scanned without content deduplication"}
+        ),
         "held_out_exclusion": {
             "reserved_indexes": len(HELD_OUT_NOTE_INDEXES),
             "actually_excluded": stats.held_out_skipped,
@@ -443,6 +468,12 @@ def write_json_report(path: Path, report: dict[str, Any]) -> None:
 def format_validation_summary(report: dict[str, Any]) -> str:
     lines = ["Training-pool demographic metadata (counts only, no note text):"]
     lines.append(f"  eligible notes: {report['pool']['eligible']}")
+    dedup = report["deduplication"]
+    if dedup.get("enabled") is not False:
+        lines.append(
+            f"  content deduplication: {dedup['before']} -> {dedup['after']} notes "
+            f"({dedup['duplicates_dropped']} dropped, largest group {dedup['largest_group']})"
+        )
     for name, stats in report["fields"].items():
         parts = ", ".join(f"{k}={v}" for k, v in stats.items() if not k.endswith("_rate"))
         lines.append(f"  {name}: {parts}")
@@ -575,7 +606,9 @@ def _load_pool_rows(notes_revision: str, limit: int | None = None) -> list[dict[
 
 
 def run_validate(args: argparse.Namespace) -> dict[str, Any]:
-    stats = scan_pool(notes_revision=args.notes_revision, limit=args.limit)
+    stats = scan_pool(
+        notes_revision=args.notes_revision, limit=args.limit, deduplicate=args.deduplicate
+    )
     report = build_validation_report(stats, args.notes_revision)
     write_json_report(args.out, report)
     print(format_validation_summary(report))
@@ -637,6 +670,16 @@ def build_parser() -> argparse.ArgumentParser:
     validate.add_argument("--out", type=Path, default=DEFAULT_REPORT_PATH)
     validate.add_argument("--notes-revision", default=NOTES_REVISION)
     validate.add_argument("--limit", type=int, default=None, help="Scan only the first N notes.")
+    validate.add_argument(
+        "--deduplicate",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Drop notes whose text duplicates an earlier one (default: on). "
+            "--no-deduplicate reports the pool as it was before deduplication, for the "
+            "before/after comparison."
+        ),
+    )
 
     audit_write = subparsers.add_parser(
         "audit-write", help="Write a fixed-seed sample of notes to a local CSV for hand-checking."

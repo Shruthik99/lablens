@@ -13,13 +13,20 @@ datasets.
 - **Source**: `AGBonnet/augmented-clinical-notes` on Hugging Face.
 - **License**: MIT.
 - **Pinned revision**: `c1cb55e3fb2a08bef749c0de59500ef97ca582b6` (`params.yaml` → `hf_revisions.augmented_clinical_notes`).
-- **Size**: 30,000 case-report notes; 29,975 eligible after excluding 25 reserved held-out notes.
+- **Size**: 30,000 case-report notes; **24,348 unique** after content deduplication (5,652
+  duplicates dropped, 18.8%), and **24,331 eligible** after also excluding the 25 reserved
+  held-out notes. Deduplication groups notes by the SHA-256 of their casefolded,
+  whitespace-collapsed text — punctuation is deliberately preserved, since "2.5 mg" and
+  "25 mg" differ by a period alone (`lablens.note_dedup`, see [docs/bias.md](bias.md)).
 - **Format**: each row has a truncated `note` (~300 words) and a complete `full_note` (315–1,117
   words, median 459), plus a GPT-4-written `summary` JSON (treatments, age, sex).
 - **Fields used**: `full_note` text, GPT-4 summary's `treatments`/`age`/`sex` fields (for weak
   labels and demographic slicing only, never joined to evaluation results).
-- **Splits**: `prepare_t5_data --n 500 --seed 42` draws the training sample; 25 notes are reserved
-  held-out and excluded by position-resolved id (see "Known issues").
+- **Splits**: `prepare_t5_data --n 500 --seed 42` draws the training sample, **proportionally
+  stratified by age group and sex** (`params.yaml` → `bias.sampling.strategy`) from the
+  deduplicated pool; 25 notes are reserved held-out and excluded by position-resolved id (see
+  "Known issues"). 450 train / 50 val. `lablens.t5_mix` then builds `data/t5-mixed` for the V3
+  ablation by adding 113 synthetic examples (one per four real).
 - **Preprocessing**: summaries parsed with `strict=False`; age parsed from digits or spelled-out
   cardinals (0–120) with sub-year/newborn terms mapped to 0; sex and age fall back to an explicit
   `unknown` category, never imputed.
@@ -123,9 +130,15 @@ datasets.
   layout (numbered medication lists, CONTINUE/STOP sections, tables, SOAP notes),
   notation breadth the rules extractor cannot parse (percent strengths,
   ophthalmic/otic routes, drop/puff dosages, tapers), negatives (allergies,
-  discussed-but-not-prescribed drugs), and exact character-offset gold labels. Never a
-  replacement for real data, never used in the frozen ADE/glaucoma evaluations, and no
-  extractor is retrained on it (CLAUDE.md).
+  discussed-but-not-prescribed drugs), abbreviated drug names, and exact character-offset
+  gold labels. Never a replacement for real data and never used in the frozen ADE/glaucoma
+  evaluations. **Training use changed on 2026-12-07**: synthetic documents may be used to
+  train, but only in the V3 ablation (`data/t5-mixed`, built by `lablens.t5_mix` from
+  `documents_train.jsonl` and `documents_abbrev.jsonl`). This replaces the earlier blanket
+  "no extractor is retrained on it" rule. The constraint that replaced it is narrower but
+  strict: a model trained on this generator's output is still *scored* on the synthetic
+  sets, but those scores are **reported only and never used to select a model**, because
+  the training and evaluation text come from the same generator.
 - **Source**: generated in-repo, template-based and seeded (no LLM), by
   `src/lablens/synthetic_data.py` from the drug pool and notation vocabulary in
   `src/lablens/synthetic_templates.py`. Drug names are chosen from general knowledge of
@@ -140,7 +153,8 @@ datasets.
   `synthetic.list_family_medication_count` (`min`/`max`). `manifest.json` records a
   `pool_sha256` of the drug pool and category profiles that produced a run.
 - **Size**: 200 train documents, 120 test documents, 120 invariance-set documents (20
-  base documents x 3 ages x 2 sexes) at the committed defaults
+  base documents x 3 ages x 2 sexes), and 50 abbreviation-corpus documents at the committed
+  defaults
   (`reports/data_report.json` → `synthetic`). Document length ranges 73-750 characters
   and 2-19 medications overall, by design: "list-style" families
   (`discharge_numbered_list`, `continue_stop_sections`'s CONTINUE section,
@@ -160,12 +174,45 @@ datasets.
   does the same generic under a different route) except a taper's own steps, which
   deliberately repeat one drug across a schedule.
 - **Format**: one JSON document per line (`data/synthetic/documents_train.jsonl`,
-  `documents_test.jsonl`, `invariance.jsonl`), each with `text`, a `medications` list
+  `documents_test.jsonl`, `invariance.jsonl`, `documents_abbrev.jsonl`), each with `text`,
+  a `medications` list
   (the `Medication` schema plus exact per-mention `start`/`end` offsets, a per-field
   `spans` map, and `line_span`), and a `non_prescriptions` list (`kind` ∈ `allergy`,
   `discussed_not_prescribed`, `family_history`, `lab_or_test`).
 - **Fields used**: all of them -- this is the first Lab Lens dataset to populate
   `Medication.action`/`setting` (every other extractor leaves both `unknown`).
+- **Abbreviation corpus** (`documents_abbrev.jsonl`, 50 documents, family
+  `abbreviation_discharge_list`): abbreviated drug names, which no other Lab Lens corpus
+  contains. Note the pre-existing `abbreviation` entry in `NOTATION_AXES` is a different
+  thing — it covers *route and frequency* abbreviations (PO, BID, QHS, INH, SC). This
+  corpus covers abbreviated **drug names** and sits **outside the layout train/test
+  split**; its four axes are listed in `synthetic_templates.ABBREVIATION_AXES` and every
+  document carries all four by construction:
+  - an abbreviated prescription (`HCTZ 25 mg PO daily`), gold `drug` kept exactly as
+    written, with the expansion in the non-scored `generic` field — the same convention
+    brand names already use;
+  - an ambiguous abbreviation in its non-drug sense (`ASA class II`, `history of MS`),
+    labeled `non_prescriptions`;
+  - a short all-caps token that is never a drug (`PT/OT`, `COPD`);
+  - `INH` as the inhaled **route**, never as a drug — isoniazid is deliberately absent
+    from the pool, so every INH here is a false-positive opportunity.
+  17 surface forms, 10 of which are **not** in `extract_rules._ABBREVIATION_EXPANSIONS`,
+  so the corpus is not solvable by the extractor's own table. Authored from general US
+  clinical writing convention, never derived from that table and never from an ADE or
+  glaucoma sentence.
+
+  Five surfaces are ambiguous (`ASA`, `MS`, `FA`, `HCT`, `PHT`) and each appears **both**
+  as a prescription and as a labeled non-drug negative — `Hct 32%`, `PHT on echo`,
+  `ASA class II`, `history of MS`, `right FA access site`. Each also appears in documents
+  where it is a non-drug term *only*, so "these letters are a drug somewhere in this
+  document" is never a free correct answer. Two invariants in
+  `tests/test_synthetic_data.py` enforce both halves.
+
+  `DPH` and `LEV` are deliberately excluded. Their competing senses are other *drugs*
+  (diphenhydramine/phenytoin; levetiracetam/levofloxacin/levothyroxine, all three in the
+  pool), so the `generic` expansion would silently pick a side and no `non_prescriptions`
+  entry can express the ambiguity. The rule: a surface qualifies only if its competing
+  sense is absent, or expressible as a non-drug negative.
 - **Splits**: by template family, over document **layout only** --
   `discharge_table`, `steroid_taper`, and `soap_plan` (`params.yaml` →
   `synthetic.held_out_families`) are rendered only into `documents_test.jsonl`, so it
@@ -201,6 +248,21 @@ datasets.
   - **Invariance ages are adult-only (34, 67, 81).** Paediatric dosing is
     weight-based, so an identical-output expectation into childhood would encode a
     clinical error, not a fairness property -- no paediatric age is included.
+  - **Document-level drug matching overcounts abbreviation recall on
+    `documents_abbrev.jsonl`.** Every document restates one abbreviated prescription under
+    its full ingredient name (the co-occurrence case), so that drug appears twice: once
+    abbreviated, once not. A document- or sentence-level drug-*set* metric — which is what
+    `ade_eval.score_sentence` computes — then credits an extractor that only caught the
+    full name. Measured on the committed corpus with the rules extractor: **0.597
+    document-level vs 0.409 attributed per mention**, a 19-point inflation that is entirely
+    this artifact. Abbreviation recall on this corpus must be attributed by line or span;
+    `tests/test_synthetic_data.py::test_document_level_drug_matching_overcounts_abbreviation_recall`
+    pins the structure that makes that possible.
+  - **The abbreviation corpus is a probe, not a sample.** Every document carries every
+    abbreviation axis by construction, so its length and medication-count distributions are
+    narrow and deliberately unrepresentative. It is excluded from the synthetic
+    data-quality frame for that reason (as `invariance.jsonl` already is), and a score on
+    it describes the handful of phenomena it was built from, nothing wider.
 
 ## Planned, not yet used
 

@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import logging
+from collections import Counter
 
 import pytest
 
@@ -30,6 +31,7 @@ from lablens.bias_demographics import (
     write_audit_file,
     write_json_report,
 )
+from lablens.note_dedup import DedupStats
 from lablens.splits import HELD_OUT_NOTE_INDEXES
 
 
@@ -247,7 +249,12 @@ def test_validation_report_has_counts_rates_and_no_free_text():
 
     report = build_validation_report(stats, "rev123")
 
-    assert report["pool"] == {"total_notes": 12, "held_out_skipped": 2, "eligible": 10}
+    assert report["pool"] == {
+        "total_notes": 12,
+        "held_out_skipped": 2,
+        "duplicates_skipped": 0,
+        "eligible": 10,
+    }
     assert report["fields"]["age"]["missing"] == 1
     assert report["fields"]["age"]["unparseable"] == 1
     assert report["fields"]["sex"]["missing"] == 1
@@ -256,6 +263,50 @@ def test_validation_report_has_counts_rates_and_no_free_text():
     assert report["unknown_rate"]["age_group"] == pytest.approx(0.2)
     assert report["source"]["revision"] == "rev123"
     assert report["imputation"] == "none; unknown is an explicit category"
+
+
+def test_eligible_pool_excludes_both_held_out_and_duplicate_notes():
+    stats = PoolStats()
+    stats.held_out_skipped = 2
+    stats.duplicates_skipped = 3
+    for _ in range(5):
+        record_note(stats, make_summary(age="50", sex="F"))
+    stats.total_notes = 5 + stats.held_out_skipped + stats.duplicates_skipped
+
+    assert stats.eligible == 5
+    report = build_validation_report(stats, "rev123")
+    assert report["pool"] == {
+        "total_notes": 10,
+        "held_out_skipped": 2,
+        "duplicates_skipped": 3,
+        "eligible": 5,
+    }
+
+
+def test_validation_report_carries_the_deduplication_block():
+    stats = PoolStats()
+    stats.total_notes = 3
+    stats.duplicates_skipped = 1
+    stats.dedup = DedupStats(
+        total_notes=3, unique_notes=2, duplicates_dropped=1, group_size_counts=Counter({2: 1, 1: 1})
+    )
+    record_note(stats, make_summary(age="50", sex="F"))
+
+    report = build_validation_report(stats, "rev123")
+
+    assert report["deduplication"]["before"] == 3
+    assert report["deduplication"]["after"] == 2
+    assert report["deduplication"]["duplicates_dropped"] == 1
+
+
+def test_validation_report_says_so_when_deduplication_was_off():
+    stats = PoolStats()
+    stats.total_notes = 3
+    record_note(stats, make_summary(age="50", sex="F"))
+
+    report = build_validation_report(stats, "rev123")
+
+    assert report["deduplication"]["enabled"] is False
 
 
 def test_validation_report_flags_an_incomplete_held_out_exclusion():

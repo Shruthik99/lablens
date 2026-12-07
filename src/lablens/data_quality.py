@@ -76,6 +76,16 @@ RESULT_FORMAT = {"result_format": "BASIC", "partial_unexpected_count": 0}
 # elsewhere in this module.
 BASELINE_DATASETS: tuple[str, ...] = ("t5", "ade", "glaucoma", "synthetic")
 
+# data/t5-mixed deliberately has no suite or baseline here. Its two sources have very
+# different length distributions (real notes run 1,500-2,700 characters, synthetic
+# documents 200-750), so a single set of min/max expectations over the combined frame
+# would have to span both -- bounds so wide that nothing real could fail them, which reads
+# as coverage while providing none. The mixed file is checked where the checks can
+# actually bite instead: lablens.validate_data verifies every line parses, that its
+# train/val splits are disjoint, and that it is a strict superset of the real training set
+# (validate_mixed_is_superset_of_real -- the premise of the whole V2/V3 ablation), while
+# its composition is tracked by the DVC metric reports/t5_mix_report.json.
+
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:
     """Duplicated from data_report.load_jsonl rather than imported, so this module has
@@ -175,9 +185,16 @@ def build_glaucoma_label_frame(original_path: Path) -> pd.DataFrame:
 
 def build_synthetic_frame(train_path: Path, test_path: Path) -> pd.DataFrame:
     """One row per synthetic document (train+test combined, matching the t5 frame's
-    train+val convention -- invariance.jsonl is deliberately excluded: it's a fixed-
-    size robustness set, not part of the generated-volume distribution these stats
-    track). Columns: text_length, n_medications, n_non_prescriptions, n_distinct_drugs."""
+    train+val convention).
+
+    Two files are deliberately excluded, for the same reason: invariance.jsonl is a
+    fixed-size robustness set and documents_abbrev.jsonl a fixed-size abbreviation probe
+    (every one of its documents carries every abbreviation axis by construction, so its
+    length/medication distribution is narrow and deliberately unrepresentative). Neither
+    is part of the generated-volume distribution these stats track, and folding either in
+    would move the committed baseline without describing anything real.
+
+    Columns: text_length, n_medications, n_non_prescriptions, n_distinct_drugs."""
     rows = []
     for record in _load_jsonl(train_path) + _load_jsonl(test_path):
         text_value = record.get("text")

@@ -72,13 +72,22 @@ def main(argv: list[str] | None = None) -> None:
         default=DEFAULT_DATA_DIR,
         help="Where synthetic_data.py wrote its output.",
     )
+    parser.add_argument(
+        "--data-file",
+        default="documents_train.jsonl",
+        help=(
+            "Which corpus under --data-dir to check (default: documents_train.jsonl). "
+            "Use documents_abbrev.jsonl for the corpus built to exercise abbreviated "
+            "drug names specifically."
+        ),
+    )
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
-    records = _load_jsonl(args.data_dir / "documents_train.jsonl")
+    records = _load_jsonl(args.data_dir / args.data_file)
     extract_rules.warm_lexicon_cache()
     counts, n_documents_affected = count_new_abbreviation_matches(records)
 
-    print(f"Synthetic train documents checked: {len(records)}")
+    print(f"Synthetic documents checked ({args.data_file}): {len(records)}")
     print(f"Documents with a new abbreviation match: {n_documents_affected}")
     print(f"New abbreviation matches by surface form: {dict(sorted(counts.items()))}")
 

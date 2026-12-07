@@ -2,8 +2,10 @@ import json
 import logging
 import random
 import re
+from collections import Counter
 
 from lablens.synthetic_data import (
+    DEFAULT_N_ABBREVIATION_DOCUMENTS,
     _ListFamilyRange,
     _sample_drugs,
     build_manifest,
@@ -15,9 +17,12 @@ from lablens.synthetic_data import (
     write_jsonl,
 )
 from lablens.synthetic_templates import (
+    ABBREVIATION_FAMILY,
+    ABBREVIATION_POOL,
     ALL_DRUGS,
     CATEGORY_PROFILES,
     NOTATION_AXES,
+    ROUTE_ONLY_ABBREVIATION,
     TAPER_SCHEDULES,
     TEST_FAMILIES,
     TRAIN_FAMILIES,
@@ -634,3 +639,141 @@ def test_discharge_table_cells_match_their_declared_column():
             # frequency cell never contains a dosage-form token.
             assert "PRN" not in cells[2].upper()
             assert not any(word in cells[4] for word in ("puff", "drop", "tablet"))
+
+
+# --- abbreviation corpus (documents_abbrev.jsonl) ---
+
+
+def _abbrev_docs(n=20):
+    return generate_split(
+        42, n, (ABBREVIATION_FAMILY,), "abbrev", "synth-abbrev", _ListFamilyRange(2, 15)
+    )
+
+
+def test_every_abbreviation_document_carries_every_abbreviation_axis():
+    """Coverage by construction, not by chance: a 50-document corpus must not be able to
+    drift into only the easy case. Checked against generated documents, not against a
+    declaration (the same contract NOTATION_AXES coverage is held to)."""
+    for doc in _abbrev_docs():
+        kinds = {n["kind"] for n in doc["non_prescriptions"]}
+        assert "ambiguous_abbreviation" in kinds, doc["doc_id"]
+        assert "non_drug_abbreviation" in kinds, doc["doc_id"]
+        assert "full_name_restatement" in kinds, doc["doc_id"]
+        assert any(m["route"] == ROUTE_ONLY_ABBREVIATION for m in doc["medications"]), doc["doc_id"]
+
+
+def test_abbreviated_drug_values_are_kept_exactly_as_written():
+    """ "HCTZ".title() is "Hctz" and "FeSO4".title() is "Feso4" -- an abbreviation put
+    through the list-capitalizer would stop being the string prescribers write, and the
+    gold value must be the surface form, never the expansion."""
+    surfaces = {a.surface for a in ABBREVIATION_POOL}
+    seen = set()
+    # The committed corpus size, so the mixed-case surfaces below are actually drawn.
+    for doc in _abbrev_docs(DEFAULT_N_ABBREVIATION_DOCUMENTS):
+        for med in doc["medications"]:
+            if med["drug"] in surfaces:
+                seen.add(med["drug"])
+                assert doc["text"][med["start"] : med["end"]] == med["drug"]
+    assert {"HCTZ", "FeSO4", "KCl", "CaCO3", "MgO"} <= seen
+
+
+def test_an_abbreviations_expansion_travels_in_the_non_scored_generic_field():
+    surf2gen = {a.surface: a.generic for a in ABBREVIATION_POOL}
+    for doc in _abbrev_docs():
+        for med in doc["medications"]:
+            if med["drug"] in surf2gen:
+                assert med["generic"] == surf2gen[med["drug"]]
+
+
+def test_no_document_prescribes_two_abbreviations_for_the_same_drug():
+    """ "HCTZ" and "HCT" both mean hydrochlorothiazide and must never both appear."""
+    surf2gen = {a.surface: a.generic for a in ABBREVIATION_POOL}
+    for doc in _abbrev_docs():
+        generics = [surf2gen[m["drug"]] for m in doc["medications"] if m["drug"] in surf2gen]
+        assert len(generics) == len(set(generics)), doc["doc_id"]
+
+
+def test_the_full_name_restatement_names_a_drug_prescribed_in_the_same_document():
+    """The restatement is the co-occurrence case: it must restate one of THIS document's
+    abbreviated prescriptions, or it is just an unrelated drug mention."""
+    surf2gen = {a.surface: a.generic for a in ABBREVIATION_POOL}
+    for doc in _abbrev_docs():
+        prescribed = {surf2gen[m["drug"]] for m in doc["medications"] if m["drug"] in surf2gen}
+        restated = [
+            n["text"].lower()
+            for n in doc["non_prescriptions"]
+            if n["kind"] == "full_name_restatement"
+        ]
+        assert len(restated) == 1, doc["doc_id"]
+        assert restated[0] in prescribed, doc["doc_id"]
+
+
+def test_document_level_drug_matching_overcounts_abbreviation_recall():
+    """Guards a real measurement trap, found while building this corpus.
+
+    Every document restates one abbreviated prescription under its full ingredient name,
+    so that drug's name is present in the document twice: once abbreviated, once not. A
+    document- or sentence-level drug-set metric (ade_eval.score_sentence is one) therefore
+    credits an extractor that only caught the full name. Abbreviation recall on this corpus
+    must be attributed per mention -- by line or span -- and this test fails if the
+    restatement ever stops being a distinct line, which is what makes that attribution
+    possible.
+    """
+    for doc in _abbrev_docs():
+        restatement = next(
+            n for n in doc["non_prescriptions"] if n["kind"] == "full_name_restatement"
+        )
+        restatement_line = _line_bounds(doc["text"], restatement["start"])
+        for med in doc["medications"]:
+            assert tuple(med["line_span"]) != restatement_line, doc["doc_id"]
+
+
+def _line_bounds(text, pos):
+    start = text.rfind("\n", 0, pos) + 1
+    end = text.find("\n", pos)
+    return (start, len(text) if end == -1 else end)
+
+
+def test_every_ambiguous_surface_appears_both_as_a_drug_and_as_a_non_drug():
+    """The balance invariant. An ambiguous surface that only ever appears as a
+    prescription teaches that those letters are always a drug -- the exact bias this
+    corpus exists to probe -- so each one must show up on both sides."""
+    docs = _abbrev_docs(DEFAULT_N_ABBREVIATION_DOCUMENTS)
+    prescribed = Counter(m["drug"] for doc in docs for m in doc["medications"])
+    negated = Counter()
+    for doc in docs:
+        for neg in doc["non_prescriptions"]:
+            for abbreviation in ABBREVIATION_POOL:
+                if re.search(rf"\b{re.escape(abbreviation.surface)}\b", neg["text"], re.IGNORECASE):
+                    negated[abbreviation.surface] += 1
+
+    for abbreviation in ABBREVIATION_POOL:
+        if not abbreviation.ambiguous:
+            continue
+        assert prescribed[abbreviation.surface] > 0, abbreviation.surface
+        assert negated[abbreviation.surface] > 0, abbreviation.surface
+
+
+def test_an_ambiguous_surface_sometimes_appears_only_as_a_non_drug():
+    """At least one document must state an ambiguous surface in its non-drug sense without
+    prescribing it, or "mentioned anywhere in this document" is a free correct answer."""
+    ambiguous = {a.surface for a in ABBREVIATION_POOL if a.ambiguous}
+    found = False
+    for doc in _abbrev_docs(DEFAULT_N_ABBREVIATION_DOCUMENTS):
+        drugs = {m["drug"] for m in doc["medications"]}
+        for neg in doc["non_prescriptions"]:
+            if neg["kind"] != "ambiguous_abbreviation":
+                continue
+            for surface in ambiguous:
+                if (
+                    re.search(rf"\b{re.escape(surface)}\b", neg["text"], re.IGNORECASE)
+                    and surface not in drugs
+                ):
+                    found = True
+    assert found
+
+
+def test_abbreviation_corpus_is_append_only_as_its_size_grows():
+    small = _abbrev_docs(10)
+    large = _abbrev_docs(30)
+    assert large[:10] == small

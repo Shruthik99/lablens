@@ -1450,6 +1450,17 @@ NEGATIVE_KINDS: tuple[str, ...] = (
     "discussed_not_prescribed",
     "family_history",
     "lab_or_test",
+    # Emitted only by the abbreviation corpus (see ABBREVIATION_POOL):
+    # an abbreviation used in its non-drug sense ("ASA class II"),
+    "ambiguous_abbreviation",
+    # a short all-caps token that is never a drug ("PT/OT", "COPD"),
+    "non_drug_abbreviation",
+    # and the full ingredient name restating a prescription written elsewhere in the same
+    # document under its abbreviation ("...hydrochlorothiazide was held..." where HCTZ is
+    # the actual prescription line). A negative because it is not a SECOND prescription,
+    # not because the drug is absent -- an extractor that emits it as another medication
+    # has double-counted one regimen.
+    "full_name_restatement",
 )
 
 # A drug "discussed but not prescribed" -- mentioned in the narrative/plan but
@@ -1461,6 +1472,146 @@ LAB_OR_TEST_TERMS: tuple[str, ...] = (
     "INR",
     "vancomycin trough",
 )
+
+# --- Drug-name abbreviations ----------------------------------------------------------
+# Provenance, same rule as the drug pool above: every surface form here was authored from
+# general US clinical writing convention. It is deliberately NOT derived from
+# extract_rules._ABBREVIATION_EXPANSIONS -- building this set out of the extractor's own
+# table would make it solvable by construction and measure nothing -- and never from an
+# ADE or glaucoma sentence. Overlap with that table is expected (both describe the same
+# real-world usage) and is fine; what matters is that this set also carries spellings the
+# table does NOT hold (e.g. "HCT" alongside "HCTZ", "LTG", "PHT", "AMOX"), since those are
+# where the abbreviation gap is actually measured.
+#
+# Note the existing "abbreviation" entry in NOTATION_AXES is a different thing: it covers
+# ROUTE and FREQUENCY abbreviations (PO, BID, QHS, INH, SC), which every layout family
+# already renders. This section is about abbreviated DRUG NAMES, which no other corpus in
+# this repo contains.
+
+
+@dataclass(frozen=True)
+class DrugAbbreviation:
+    """An abbreviated drug name as a prescriber would write it.
+
+    `surface` is rendered verbatim and is what the gold `drug` value holds -- an
+    abbreviation is kept as written, never expanded into the label, exactly as a brand
+    name is (see synthetic_data._surface). `generic` names the GENERIC_POOL entry it
+    stands for, and travels in the non-scored `generic` field so a consumer can tell which
+    ingredient was meant without that expansion being part of the target.
+
+    `non_drug_senses` holds rendered phrases in which this same surface form is NOT a drug
+    ("ASA class II", "history of MS"). They are emitted as `non_prescriptions`, so a
+    document can state the abbreviation as a prescription and as a non-drug term at once --
+    which is the case an abbreviation-expanding extractor has to get right, and the reason
+    the curated table in extract_rules.py gates its ambiguous entries behind a context
+    check.
+    """
+
+    surface: str
+    generic: str
+    non_drug_senses: tuple[str, ...] = ()
+
+    @property
+    def ambiguous(self) -> bool:
+        return bool(self.non_drug_senses)
+
+
+# Deliberately NOT in the pool below, and not to be re-added without resolving the reason:
+#
+#   DPH  - reads as diphenhydramine OR diphenylhydantoin (phenytoin). The gold `drug` value
+#          would be correct either way while the `generic` expansion silently picks a side,
+#          so a scorer comparing expansions would mark a right answer wrong.
+#   LEV  - reads as levetiracetam, levofloxacin or levothyroxine, all three in GENERIC_POOL.
+#          Same problem, and unlike ASA/MS/HCT there is no realistic NON-drug sense to write
+#          a negative from: every reading is a drug, so no `non_prescriptions` entry can
+#          express the ambiguity.
+#
+# The general rule: a surface belongs here only if its competing sense is either absent
+# (unambiguous) or expressible as a non-drug negative (ambiguous). A drug-vs-drug collision
+# is neither, and this corpus has no way to label it.
+ABBREVIATION_POOL: tuple[DrugAbbreviation, ...] = (
+    # Unambiguous: no common non-drug reading in a discharge document.
+    DrugAbbreviation("HCTZ", "hydrochlorothiazide"),
+    DrugAbbreviation("APAP", "acetaminophen"),
+    DrugAbbreviation("KCl", "potassium chloride"),
+    DrugAbbreviation("FeSO4", "ferrous sulfate"),
+    DrugAbbreviation("CaCO3", "calcium carbonate"),
+    DrugAbbreviation("MgO", "magnesium oxide"),
+    DrugAbbreviation("ISMN", "isosorbide mononitrate"),
+    DrugAbbreviation("HCQ", "hydroxychloroquine"),
+    DrugAbbreviation("VPA", "valproic acid"),
+    DrugAbbreviation("LTG", "lamotrigine"),
+    DrugAbbreviation("AMOX", "amoxicillin"),
+    DrugAbbreviation("CIPRO", "ciprofloxacin"),
+    # Ambiguous: the same letters are routine non-drug shorthand elsewhere in a note.
+    # Every entry below MUST carry a sense phrase -- an abbreviation with a real competing
+    # meaning but no negative in the corpus teaches that those letters are always a drug,
+    # which is worse than leaving it out. tests/test_synthetic_data.py checks that each of
+    # these appears both ways in the generated corpus.
+    DrugAbbreviation(
+        "HCT",
+        "hydrochlorothiazide",
+        non_drug_senses=("Hct 32%", "Hct stable at 30%", "HCT 28% on recheck"),
+    ),
+    DrugAbbreviation(
+        "PHT",
+        "phenytoin",
+        non_drug_senses=("PHT on echo", "moderate PHT", "known PHT"),
+    ),
+    DrugAbbreviation(
+        "ASA",
+        "aspirin",
+        non_drug_senses=("ASA class II", "ASA class III", "ASA physical status II"),
+    ),
+    DrugAbbreviation(
+        "MS",
+        "morphine",
+        non_drug_senses=("history of MS", "known relapsing-remitting MS", "MS flare"),
+    ),
+    DrugAbbreviation(
+        "FA",
+        "folic acid",
+        non_drug_senses=("right FA access site", "FA pulse intact"),
+    ),
+)
+
+# "INH" is already the inhaled ROUTE in CATEGORY_PROFILES, and is also a well-known
+# abbreviation for isoniazid (extract_rules.py curates it as an ambiguous entry for exactly
+# that reason). Isoniazid is deliberately absent from GENERIC_POOL, so every INH this
+# generator writes is a route and never a drug -- the false-positive case an
+# abbreviation-expanding extractor must not fire on. The abbreviation renderer forces at
+# least one INH-routed medication per document rather than leaving it to chance.
+ROUTE_ONLY_ABBREVIATION_CATEGORY = "inhaled"
+ROUTE_ONLY_ABBREVIATION = "INH"
+
+# Abbreviations with no drug sense at all: diagnoses, services and panels. Short all-caps
+# tokens shaped exactly like a drug abbreviation (bias_slices.abbreviation_class would
+# label any of them `abbrev` on sight), so they are the cheapest possible false positive
+# and belong in the same documents as the real ones.
+NON_DRUG_ABBREVIATION_PHRASES: tuple[str, ...] = (
+    "PT/OT",
+    "CBC and BMP",
+    "h/o CAD",
+    "COPD",
+    "CKD stage 3",
+    "DM2",
+    "HTN",
+    "GERD",
+)
+
+# Notation axes exercised only by the abbreviation corpus (documents_abbrev.jsonl).
+# Deliberately NOT folded into NOTATION_AXES: that tuple carries the "appears in BOTH
+# layout splits" invariant (see the module docstring and tests/test_synthetic_data.py),
+# and the abbreviation corpus sits outside the layout train/test split entirely.
+ABBREVIATION_AXES: tuple[str, ...] = (
+    "drug_abbreviation",
+    "ambiguous_abbreviation",
+    "abbreviation_full_name_cooccurrence",
+    "route_only_abbreviation",
+)
+
+ABBREVIATION_FAMILY = "abbreviation_discharge_list"
+
 
 # --- Template families ---------------------------------------------------------------
 

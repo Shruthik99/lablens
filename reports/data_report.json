@@ -1,10 +1,10 @@
 {
   "t5": {
     "total_examples": 500,
-    "total_unique_medications": 948,
-    "share_with_strength": 0.510548523206751,
-    "share_with_route": 0.09177215189873418,
-    "share_with_frequency": 0.33438818565400846
+    "total_unique_medications": 945,
+    "share_with_strength": 0.4962962962962963,
+    "share_with_route": 0.09312169312169312,
+    "share_with_frequency": 0.31957671957671957
   },
   "ade_split": {
     "dev_size": 854,
@@ -67,6 +67,14 @@
     "invariance": {
       "documents": 120,
       "groups": 20
+    },
+    "abbrev": {
+      "documents": 50,
+      "total_medications": 204,
+      "total_non_prescriptions": 227,
+      "by_family": {
+        "abbreviation_discharge_list": 50
+      }
     },
     "seed": 42,
     "pool_sha256": "27d77349b7f5fb952dea52e47a8e59dd19b70924db9fb57446d57b20dda47b37"

@@ -128,9 +128,11 @@ before/after deltas on non-bottleneck tasks as meaningful without more runs.
 
 ## Bottlenecks and optimizations already in place
 
-- **Parallel roots.** `ade_data`, `prepare_t5`, and `glaucoma_data` have no mutual dependency
-  (mirrors `dvc.yaml`) and run concurrently rather than one after another; all three only need
-  to finish before `validate` starts.
+- **Parallel roots.** `ade_data`, `prepare_t5`, `glaucoma_data` and `synthetic_data` have no
+  mutual dependency (mirrors `dvc.yaml`) and run concurrently rather than one after another.
+  `mix_t5` is the one non-root data stage: it reads `prepare_t5`'s and `synthetic_data`'s
+  outputs, so those two reach `validate` through it while `ade_data` and `glaucoma_data` still
+  feed `validate` directly.
 - **Each task reproduces only its own stage (`--single-item`).** DVC's own dependency walk
   is redundant here -- Airflow's task order already guarantees a stage's dependencies ran
   first -- and under `force` it's actively harmful: without `--single-item`, a forced
@@ -165,6 +167,20 @@ and re-splits the same `--n` notes into sentences, purely to check ADE sentences
 them for leakage. `prepare_t5` already produces that exact same note sample's text, as the
 `input` field in `data/t5/train.jsonl`/`val.jsonl` -- `ade_data` is paying to fetch and
 shuffle the whole dataset again rather than reading that output.
+
+**Deferred as of the Phase 3 rebuild (2026-12-07), and now load-bearing.** Leaving
+`_training_sentences` alone is what keeps `ade_data`'s output byte-identical across that
+rebuild: it derives its note sample independently (first `--n` of the shuffled stream), so
+the pool deduplication and proportional sampling added to `prepare_t5` do not reach it. Had
+it changed, the leaked-sentence set would have shifted, and because `assign_ids` numbers
+sentences by sorted text *after* deleting leaks, every ADE sentence id would have moved --
+invalidating the dev/test split and every cached evaluation run record, the Qwen ones
+included. The cost is a documented inaccuracy: the leakage check now describes a note sample
+that is no longer exactly the one `prepare_t5` trains on (same `--n`, same seed, but without
+dedup or quota filtering). Overlap between ADE and the actual training files is instead
+verified after the fact with `make ade-shingle-check`, which reads `data/t5/train.jsonl`
+directly and changes no ids. Fixing the inaccuracy and optimizing the stage are the same
+edit, and both wait for a Phase 4 that can afford to re-run every evaluation.
 
 **Possible next step (not implemented, trade-off unmeasured):** have `ade_data` read
 `data/t5/train.jsonl`/`val.jsonl`'s `input` text instead of calling `load_dataset`/`shuffle`
