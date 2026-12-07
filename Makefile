@@ -1,4 +1,4 @@
-.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap
+.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dev-eval ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap synthetic-abbrev-check
 
 setup:
 	python -m pip install --upgrade pip
@@ -56,6 +56,13 @@ ade-eval-t5-300:
 
 ade-false-positives:
 	python -m lablens.ade_false_positives
+
+# Dev only; test stays report-only. recall/precision on the dev split, then the abbreviation
+# slice specifically (bias_eval.py's "dev" tier), for before/after comparisons when changing
+# the rules extractor's lexicon/matching.
+ade-dev-eval:
+	python -m lablens.ade_eval --split dev
+	python -m lablens.bias_eval --dataset ade --tier dev --show-slice abbreviation
 
 ade-dose-eval:
 	python -m lablens.ade_dose_eval --track
@@ -198,6 +205,12 @@ synthetic-pool-overlap:
 	python -m lablens.synthetic_data --pool-overlap reports/synthetic/pool_overlap.json \
 		--ade-sentences data/ade/sentences.jsonl \
 		--glaucoma-sentences data/glaucoma/sentences_original.jsonl
+
+# Counts only, never document text: new drug matches the rules extractor's curated
+# abbreviation table produces on the synthetic train corpus, as a false-positive check on
+# discharge-style text (data/synthetic/documents_train.jsonl, not real patient data).
+synthetic-abbrev-check:
+	python -m lablens.synthetic_abbreviation_check
 
 data-quality:
 	python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade \

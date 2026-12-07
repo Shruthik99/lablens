@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_REPORT_DIR = Path("reports/bias/slices")
 DATASETS = ("ade", "glaucoma")
-TIERS = ("sample300", "full")
+TIERS = ("sample300", "full", "dev")
 EXTRACTORS = ("rules", "t5", "llm")
 
 # Glaucoma resamples whole duplicate-sentence groups; ADE has no duplicate grouping.
@@ -154,6 +154,10 @@ def _tier_of(record: dict[str, Any]) -> str | None:
             return None
         return {"fixed-300": "sample300", "full": "full"}.get(record["sample_label"])
     label = record.get("split_label", "")
+    # Checked before the test-only branches below: a dev run (ade_eval.py --split dev) is its
+    # own tier, for dev-only error analysis -- never comparable to the report-only test tiers.
+    if label.startswith("dev"):
+        return "dev"
     if label == "test (full)":
         return "full"
     return "sample300" if "300" in label else None

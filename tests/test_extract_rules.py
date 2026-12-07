@@ -783,3 +783,174 @@ def test_blood_glucose_comma_lab_value_is_not_a_medication():
 
 def test_oxygen_saturation_is_not_a_medication():
     assert extract("Oxygen saturation was 97 percent on room air throughout the stay.") == []
+
+
+# --- clinical abbreviation expansion ---
+
+
+def test_unambiguous_abbreviation_expands_to_its_ingredient():
+    meds = extract("MTX 10 mg PO weekly")
+
+    assert len(meds) == 1
+    assert meds[0].drug == "mtx"
+    assert meds[0].expanded_ingredient == "methotrexate"
+    assert meds[0].rxcui == lookup("methotrexate", mode="ingredients").rxcui
+    assert meds[0].tty == "IN"
+
+
+def test_non_abbreviation_drugs_have_no_expanded_ingredient():
+    assert extract("lisinopril 10 mg PO daily")[0].expanded_ingredient is None
+
+
+@pytest.mark.parametrize(
+    "surface,canonical",
+    [
+        ("5-FU", "fluorouracil"),
+        ("5FU", "fluorouracil"),
+        ("5 FU", "fluorouracil"),
+        ("6-MP", "mercaptopurine"),
+        ("6MP", "mercaptopurine"),
+        ("ARA-C", "cytarabine"),
+        ("ARAC", "cytarabine"),
+    ],
+)
+def test_abbreviation_punctuation_variants_resolve_to_the_same_ingredient(surface, canonical):
+    meds = extract(f"{surface} 500 mg IV")
+
+    assert [med.expanded_ingredient for med in meds] == [canonical]
+
+
+@pytest.mark.parametrize("surface", ["MTX", "Mtx", "mtx"])
+def test_abbreviation_case_variants_resolve_to_the_same_ingredient(surface):
+    meds = extract(f"{surface} 10 mg PO weekly")
+
+    assert [med.expanded_ingredient for med in meds] == ["methotrexate"]
+
+
+@pytest.mark.parametrize(
+    "surface,canonical,with_context,without_context",
+    [
+        ("ASA", "aspirin", "ASA 81 mg PO daily", "ASA class II"),
+        ("TAC", "tacrolimus", "TAC 2 mg PO BID", "Patient had a TAC repair."),
+        ("EMB", "ethambutol", "EMB 800 mg PO daily", "EMB showed normal wall motion."),
+        ("PCN", "penicillin g", "PCN 500 mg IV", "A PCN tube was placed."),
+        ("CSA", "cyclosporine", "CSA 100 mg PO BID", "He was diagnosed with CSA."),
+        ("TMP", "trimethoprim", "TMP 160 mg PO BID", "The dialysis TMP was elevated."),
+    ],
+)
+def test_ambiguous_abbreviation_requires_clinical_context(
+    surface, canonical, with_context, without_context
+):
+    kept = extract(with_context, mode="ingredients_context")
+    assert [med.expanded_ingredient for med in kept] == [canonical]
+
+    dropped = extract(without_context, mode="ingredients_context")
+    assert all(med.expanded_ingredient != canonical for med in dropped)
+
+
+def test_inh_route_abbreviation_is_not_isoniazid():
+    """INH is excluded from the curated table (not gated): it's also the route abbreviation
+    for "inhaled", and "2 puffs" here is exactly the dose/route context a gate would accept
+    for a different drug."""
+    meds = extract("Albuterol 2 puffs INH PRN")
+
+    assert [med.drug for med in meds] == ["albuterol"]
+
+
+def test_all_curated_abbreviation_targets_resolve_in_every_rxnorm_mode():
+    for expansion in extract_rules._ABBREVIATION_EXPANSIONS:
+        for mode in ("ingredients", "ingredients_context", "with_brands", "with_brands_context"):
+            entry = lookup(expansion.canonical, mode=mode)
+            assert entry is not None, f"{expansion.canonical!r} not found in mode {mode!r}"
+            assert entry.tty in ("IN", "PIN")
+
+
+def test_handwritten_mode_has_no_abbreviation_entries():
+    assert extract("MTX 10 mg PO weekly", mode="handwritten") == []
+
+
+def test_include_abbreviations_false_reproduces_pre_feature_behavior():
+    meds = extract("MTX 10 mg PO weekly", include_abbreviations=False)
+
+    assert meds == []
+
+
+# --- deduping a repeated same-drug mention within one sentence ---
+
+
+def test_abbreviation_and_its_own_full_name_in_one_sentence_is_one_medication():
+    meds = extract("5-fluorouracil (5-FU) 500 mg/m2 IV")
+
+    assert len(meds) == 1
+    assert meds[0].drug == "fluorouracil"
+    assert meds[0].expanded_ingredient is None
+
+
+def test_full_name_still_wins_when_the_abbreviation_appears_first():
+    meds = extract("5-FU (5-fluorouracil) 500 mg/m2 IV")
+
+    assert len(meds) == 1
+    assert meds[0].drug == "fluorouracil"
+    assert meds[0].expanded_ingredient is None
+
+
+def test_two_abbreviations_for_the_same_drug_in_one_sentence_are_not_merged():
+    """The dedup rule is restricted to an abbreviation <-> its own full name pair; neither
+    spelling here is the full name, so both are kept."""
+    meds = extract("Give 5-FU, also written 5FU, 500 mg/m2 IV")
+
+    assert [med.drug for med in meds] == ["5 fu", "5fu"]
+
+
+def test_same_drug_named_twice_in_different_sentences_is_not_deduped():
+    text = "Patient was started on lisinopril 10 mg PO daily. Lisinopril was well tolerated."
+
+    meds = extract(text)
+
+    assert len(meds) == 2
+    assert [med.drug for med in meds] == ["lisinopril", "lisinopril"]
+
+
+def test_dose_change_between_two_full_names_is_never_merged():
+    """Restricted to an abbreviation <-> its own full name pair: two full-name mentions of
+    the same drug are never merged, since that is exactly the shape of a real dose change,
+    not a duplicate mention."""
+    text = "Reduce metoprolol 50 mg to metoprolol 25 mg daily"
+
+    meds = extract(text)
+
+    assert [med.drug for med in meds] == ["metoprolol", "metoprolol"]
+    assert meds[0].strength == "50 mg"
+    assert meds[1].strength == "25 mg"
+
+
+def test_two_full_name_mentions_with_the_same_attributes_are_not_merged():
+    """No abbreviation is involved, so this is outside the dedup rule entirely -- behaves
+    exactly as it did before this PR, merge logic or not."""
+    text = "aspirin 81 mg PO daily, aspirin for cardioprotection"
+
+    meds = extract(text)
+
+    assert [med.drug for med in meds] == ["aspirin", "aspirin"]
+
+
+def test_abbreviation_pair_with_conflicting_attributes_is_not_merged():
+    """A dose change written with one side abbreviated must not collapse into one mention:
+    differing strength and frequency are both real conflicts."""
+    text = "MTX 10 mg weekly, methotrexate 5 mg monthly"
+
+    meds = extract(text)
+
+    assert [med.drug for med in meds] == ["mtx", "methotrexate"]
+    assert meds[0].strength == "10 mg"
+    assert meds[1].strength == "5 mg"
+
+
+def test_unrelated_drugs_between_a_deduped_pair_are_unaffected():
+    """The dropped abbreviation mention was first; the surviving matches (metformin, then
+    the full name fluorouracil) keep their own original left-to-right order."""
+    text = "5-FU 500 mg/m2 IV and metformin 500 mg PO BID, continued as fluorouracil per plan."
+
+    meds = extract(text)
+
+    assert [med.drug for med in meds] == ["metformin", "fluorouracil"]

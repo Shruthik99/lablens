@@ -242,6 +242,58 @@ brand->generic link is a cause of it, versus T5 simply generating the wrong or n
 brand-name mentions, is not established. **Not fixed here**: changing `drugs_match` changes
 frozen-set scores.
 
+## Fix (partial): curated abbreviation expansion for the rules extractor
+
+The abbreviation gap above (`extract_rules` recall 0.000 on 147 ADE-full abbreviated gold
+mentions) is addressed with a curated, in-code table of ~30 common clinical drug abbreviations
+(`extract_rules._ABBREVIATION_EXPANSIONS`; oncology, transplant/immunology, infectious disease,
+cardiology, analgesia), each resolved against its real RxNorm ingredient entry. A match's
+grounded surface form is unchanged (still the literal written text, e.g. "mtx") — the canonical
+ingredient is carried in a new, unscored `Medication.expanded_ingredient` field. Ambiguous
+abbreviations whose competing sense is a diagnosis or procedure (e.g. ASA/"ASA class II", PCN/
+"percutaneous nephrostomy") are gated on the existing dose/route/verb context check; abbreviations
+whose competing sense is itself a route word or a second real drug (INH/"inhaled", CTX, AZA, AZT,
+MS, FLU, HEP, EPO, DIG, DPH) are excluded outright, since gating cannot tell the two senses apart
+in that case. Full table and exclusion rationale in `extract_rules.py`.
+
+When an abbreviation and its own expanded ingredient both occur in the same sentence — e.g.
+"5-fluorouracil (5-FU)" — only one medication is extracted (the full name), not two, unless
+their own extracted strength, route, or frequency actually conflict (`extract_rules.
+_dedupe_same_drug_within_sentence`/`_attributes_conflict`). Deliberately narrow: restricted to
+an abbreviation <-> its own full name pair, never two full-name mentions of the same drug, so a
+real dose change ("Reduce metoprolol 50 mg to metoprolol 25 mg daily") is always kept as two.
+
+Per-PR scope: development and error analysis on the **ADE dev split** and existing fixtures only.
+The ADE **test** split and **glaucoma** are untouched here — re-evaluating those happens once, in
+a future combined re-evaluation reported as a new rules version (see `docs/bias.md` headline
+table above, which still reflects the pre-fix rules extractor).
+
+ADE dev (854 sentences, `make ade-dev-eval`), before vs after, rules extractor:
+
+| | before | after |
+|---|---|---|
+| Overall drug recall | 0.761 [0.732, 0.789] | 0.779 [0.751, 0.807] |
+| Overall precision (relation-limited) | 0.882 [0.859, 0.904] | 0.885 [0.861, 0.905] |
+| Dose accuracy | 0.212 [0.113, 0.323] | 0.227 [0.122, 0.338] |
+| **Abbreviation-slice recall** (42 gold mentions) | **0.000** | **0.333 [0.194, 0.467]** |
+
+"Before" is `extract_rules.extract(..., include_abbreviations=False)`, which reproduces
+pre-PR matching exactly (not a re-run of an older commit). No slice regresses; overall recall,
+precision, and dose accuracy all move in the same direction as the abbreviation slice, not away
+from it. 14 of 42 dev abbreviation mentions are now matched (the rest are either not in the
+curated table, written in a style this project's tokenizer doesn't merge, or use a different
+abbreviation than the ones curated here — recall on this slice is not expected to reach parity
+with full names from a fixed table alone). Report: `reports/bias/slices/ade_dev.json`.
+
+False-positive check on this repo's own discharge-style **synthetic train** corpus (200
+documents, `data/synthetic/documents_train.jsonl`, not real patient data, `make
+synthetic-abbrev-check`): no false abbreviation matches on discharge-style text (which contains
+route abbreviations such as INH, but few drug abbreviations). This does exercise the INH
+exclusion specifically — synthetic documents write doses like "2 puffs INH", and none produce a
+spurious isoniazid match. The other curated abbreviation spellings don't happen to appear in
+this corpus's templates at all, so for those this remains a clean result on text they were never
+exercised against, not independent confirmation they're similarly safe.
+
 ## Defect fixed: the held-out exclusion never excluded anything
 
 `HELD_OUT_NOTE_INDEXES` (`src/lablens/splits.py`) is 25 int **row positions** — the pilot
