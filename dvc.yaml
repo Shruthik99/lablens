@@ -77,6 +77,8 @@ stages:
       --seed ${synthetic.seed}
       --n-train-documents ${synthetic.n_train_documents}
       --n-test-documents ${synthetic.n_test_documents}
+      --list-min-medications ${synthetic.list_family_medication_count.min}
+      --list-max-medications ${synthetic.list_family_medication_count.max}
       --invariance-base-documents ${synthetic.invariance.n_base_documents}
       --params-path params.yaml
       --quality-report reports/synthetic_quality_report.json
@@ -88,6 +90,8 @@ stages:
       - synthetic.seed
       - synthetic.n_train_documents
       - synthetic.n_test_documents
+      - synthetic.list_family_medication_count.min
+      - synthetic.list_family_medication_count.max
       - synthetic.invariance.n_base_documents
       # Not interpolated into `cmd` (DVC renders a list param as an unquoted Python
       # repr, which an int-typed CLI flag can't parse) -- synthetic_data.py reads

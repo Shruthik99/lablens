@@ -14,27 +14,51 @@ names overlap the ADE/glaucoma evaluation sets is reported by `make
 synthetic-pool-overlap` (lablens.synthetic_data.count_pool_overlap), never enforced here
 or in any test.
 
-Strengths and frequencies are per-drug, not per-category: a category-wide vocabulary
-(e.g. "any oral drug may render any of these ten strengths") produces clinically
-impossible combinations -- losartan does not come in 40 mg, bimatoprost is not 0.15%,
-budesonide is never PRN. Each GENERIC_POOL/BRAND_POOL entry instead carries its own
-`strengths` (real marketed strengths), `frequencies` (scheduled dosing patterns), and
-`prn_frequencies` (PRN-flavored patterns, non-empty only for drugs actually used PRN in
-practice -- rescue inhalers, analgesics, antiemetics, sedative/anxiolytics, laxatives,
-epinephrine for anaphylaxis; never a scheduled controller like an inhaled corticosteroid
-or a maintenance antihypertensive). A drug not included here was deliberately dropped
-rather than guessed at: combination-only products (hydrocodone, the sulfa/trimethoprim
-pair, triple-antibiotic otic neomycin), drugs whose dosing didn't fit this module's
-simple one-route-one-unit model with confidence (fentanyl's transdermal/buccal mcg
-dosing, nitroglycerin's sublingual route, ranitidine post-recall), and dual-indication
-drugs whose correct frequency depends on indication in a way this generator can't
-represent (sildenafil/tadalafil's PRN-ED vs. scheduled-PAH/BPH use).
+Dosing is per-drug, not per-category, at every level -- strength, physical form, and
+unit count are authored TOGETHER as one `Dose` per real/common way a drug is actually
+taken, never combined independently. A category-wide vocabulary ("any oral drug may
+render any of these strengths with any of these dosage forms") produces clinically
+impossible combinations: losartan does not come in 40 mg, spironolactone is a tablet
+not a capsule, and "2 tablets" of a drug's own highest strength is not how more of it is
+normally given -- amlodipine is always exactly one tablet, while a drug like
+acetaminophen is commonly two tablets specifically because its lower marketed strength
+(325 mg) makes 2x325 mg a standard dose, not because any strength can be doubled.
+`usual_max_single_dose()` gives the per-drug ceiling an authored Dose's strength*count
+must respect (tests/test_synthetic_templates.py); it defaults to the highest strength
+already listed for that drug (automatically correct whenever every dose uses count=1)
+and is only overridden explicitly for the few drugs where a lower strength taken as
+multiple units reaches a legitimately higher total (magnesium oxide, calcium
+carbonate).
 
-Routes and dosage FORMS (how many tablets/puffs/drops) are still category-level in
-CATEGORY_PROFILES -- these don't encode a drug-specific clinical fact the way a
-strength or a PRN-vs-scheduled frequency does.
+Drugs that are clinically interchangeable with each other (two antibiotics, two
+antipsychotics, two statins, ...) share a `drug_class`; the generator excludes a whole
+class once one of its members is used in a document, not just the one generic picked
+(synthetic_data._dedup_key) -- so a document never carries two drugs that would read as
+a redundant/duplicated prescription, except a taper's own repeated steps. A drug with no
+declared class (`drug_class=None`) is only deduplicated against its own brand/generic
+forms, not against an unrelated drug; classes are declared only for groups where two
+members together would read as an obvious redundancy, not for every drug that happens to
+share a broad therapeutic area (e.g. different diuretic classes, or aspirin +
+clopidogrel, are real, commonly *intentional* combinations and are deliberately left
+unclassified).
 
-Notation vocabulary (routes, frequencies, strengths, dosages, tapers) is authored from
+Frequencies are also per-drug: `frequencies` (scheduled, non-PRN) and `prn_frequencies`
+(PRN-flavored, non-empty only for drugs genuinely used PRN in practice -- rescue
+inhalers, analgesics, antiemetics, sedative/anxiolytics, laxatives, epinephrine for
+anaphylaxis; never a scheduled controller like an inhaled corticosteroid or a
+maintenance antihypertensive). A drug not included here was deliberately dropped rather
+than guessed at: combination-only products (hydrocodone, the sulfa/trimethoprim pair,
+triple-antibiotic otic neomycin), drugs whose dosing didn't fit this module's simple
+one-route model with confidence (fentanyl's transdermal/buccal mcg dosing,
+nitroglycerin's sublingual route, ranitidine post-recall), and dual-indication drugs
+whose correct frequency depends on indication in a way this generator can't represent
+(sildenafil/tadalafil's PRN-ED vs. scheduled-PAH/BPH use).
+
+Routes are still category-level in CATEGORY_PROFILES -- unlike strength/form/count/
+frequency, a route genuinely is shared across a whole category (every oral drug can be
+"PO" or "by mouth").
+
+Notation vocabulary (routes, frequencies, strengths, forms, tapers) is authored from
 general US prescribing convention. It is deliberately NOT derived from
 `extract_rules.py`'s regexes (_STRENGTH_RE, _ROUTE_RE, _FREQUENCY_RE, ...) -- doing that
 would make this set solvable by construction and measure nothing -- and NOT derived from
@@ -53,9 +77,47 @@ never produced on one side.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 # --- Drug pool -------------------------------------------------------------------
+
+_NUMERIC_RE = re.compile(r"[-+]?\d*\.?\d+")
+
+
+def _parse_numeric(value: str | None) -> float | None:
+    """Leading numeric value of a strength string ("400 mg" -> 400.0), or None for a
+    percent concentration (a drop/application count doesn't scale a `%` the way it
+    scales an mg/mcg/mEq/IU dose) or no strength at all."""
+    if value is None or "%" in value:
+        return None
+    match = _NUMERIC_RE.search(value)
+    return float(match.group()) if match else None
+
+
+@dataclass(frozen=True)
+class Dose:
+    """One real, specific way a drug is actually taken: a physical form, how many
+    units make up one administration, and (when applicable) the per-UNIT strength --
+    authored together as a single fact, never built by pairing an independently
+    chosen strength with an independently chosen count. `dosage` is the fully
+    rendered phrase ("2 tablets", "1 drop", "apply a thin layer"); `form`/`count` are
+    the structured fields a consumer checks against the drug's allowed set.
+
+    `frequencies`/`prn_frequencies` are an override for THIS dose specifically (e.g.
+    fexofenadine 180 mg is once daily, but 60 mg is BID -- the same drug, two
+    different strengths, two different correct frequencies). Leave both empty to
+    fall back to the drug's own `frequencies`/`prn_frequencies` (the common case,
+    where every strength of a drug is dosed the same way) -- use
+    `dose_frequencies`/`dose_prn_frequencies`/`all_dose_frequencies` to resolve the
+    effective set, never these fields directly."""
+
+    dosage: str
+    form: str
+    count: int = 1
+    strength: str | None = None
+    frequencies: tuple[str, ...] = ()
+    prn_frequencies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -65,75 +127,157 @@ class PoolDrug:
     `generic` is the exact RxNorm lexicon name used both for rendering (generic-only
     entries) and for grounding a brand mention (`SyntheticMedication.generic`).
     `brand`, when set, is the exact RxNorm BN lexicon name rendered as the surface form
-    instead of `generic`. `category` selects the routes/dosage-forms in
-    CATEGORY_PROFILES appropriate for this entry. `taperable` marks the three oral
-    steroids the generator may render as a multi-step taper (see TAPER_SCHEDULES);
-    their own `strengths`/`frequencies` below are what they render as when picked
-    *outside* a taper context (e.g. a plain maintenance dose in a numbered list).
+    instead of `generic`. `category` selects the routes in CATEGORY_PROFILES
+    appropriate for this entry. `taperable` marks the three oral steroids the
+    generator may render as a multi-step taper (see TAPER_SCHEDULES); their own
+    `doses`/`frequencies` below are what they render as when picked *outside* a taper
+    context (e.g. a plain maintenance dose in a numbered list).
 
-    `strengths`: real marketed strengths for this drug, empty only for drugs never
-    described by a strength in ordinary text (bare inhalers, bacitracin ointment).
-    `frequencies`: scheduled (non-PRN) dosing patterns. `prn_frequencies`: PRN-flavored
-    patterns; empty means this drug is never rendered PRN. A drug may have both (e.g.
-    naproxen, prescribed either scheduled or PRN) or only one of the two.
+    `doses`: every real/common (form, count, strength) combination for this drug (see
+    the module docstring). `frequencies`/`prn_frequencies`: this drug's DEFAULT
+    scheduled vs. PRN dosing patterns, used by any Dose that doesn't declare its own
+    override -- see the module docstring for the PRN-eligibility rule and Dose's
+    docstring for the per-strength override.
+    `drug_class`: shared key for "clinically interchangeable, don't duplicate in one
+    document" grouping; None means only this drug's own brand/generic forms count as
+    a duplicate of each other. `max_single_dose_value` overrides the automatic
+    strength*count ceiling (see `usual_max_single_dose`) only when a dose legitimately
+    reaches a higher total than this drug's own highest single-count strength.
+    `max_daily_dose_value` is the drug's well-established maximum total daily dose
+    (same unit as its strengths), checked against strength*count*times-per-day for
+    every dose/frequency combination (see `times_per_day`); None when no such ceiling
+    is well established for this drug (most drugs are dosed once or twice daily well
+    under any ceiling, or are titrated per-patient without one universal number).
     """
 
     generic: str
     category: str
     brand: str | None = None
     taperable: bool = False
-    strengths: tuple[str, ...] = ()
+    doses: tuple[Dose, ...] = ()
     frequencies: tuple[str, ...] = ()
     prn_frequencies: tuple[str, ...] = ()
+    drug_class: str | None = None
+    max_single_dose_value: float | None = None
+    max_daily_dose_value: float | None = None
 
 
-def all_frequencies(drug: PoolDrug) -> tuple[str, ...]:
-    """Every frequency pattern this drug may render with, scheduled and PRN combined."""
-    return drug.frequencies + drug.prn_frequencies
+def dose_frequencies(drug: PoolDrug, dose: Dose) -> tuple[str, ...]:
+    """Scheduled (non-PRN) frequencies valid for THIS specific dose: its own override
+    if it declares one, else the drug's shared default. Never the drug's pooled set
+    across every strength -- see Dose's docstring."""
+    return dose.frequencies or drug.frequencies
+
+
+def dose_prn_frequencies(drug: PoolDrug, dose: Dose) -> tuple[str, ...]:
+    """PRN frequencies valid for THIS specific dose -- see `dose_frequencies`."""
+    return dose.prn_frequencies or drug.prn_frequencies
+
+
+def all_dose_frequencies(drug: PoolDrug, dose: Dose) -> tuple[str, ...]:
+    """Every frequency pattern THIS dose may render with, scheduled and PRN combined."""
+    return dose_frequencies(drug, dose) + dose_prn_frequencies(drug, dose)
+
+
+def is_dose_prn_capable(drug: PoolDrug, dose: Dose) -> bool:
+    return bool(dose_prn_frequencies(drug, dose))
 
 
 def is_prn_capable(drug: PoolDrug) -> bool:
-    return bool(drug.prn_frequencies)
+    """Whether at least one of this drug's doses is PRN-capable -- used to filter a
+    drug pool down to PRN-appropriate drugs before a specific dose is picked (see
+    lablens.synthetic_data._pick_drug's prn= filter). Picking the PRN-eligible dose
+    itself is a separate, later step (`is_dose_prn_capable`) -- a drug can be
+    PRN-capable at one strength and not another."""
+    return any(is_dose_prn_capable(drug, dose) for dose in drug.doses)
+
+
+# Doses-per-day implied by a frequency string, for the daily-max-dose check
+# (`exceeds_daily_max`). A range like "q4-6h PRN" uses its most frequent end (q4h),
+# per policy: the check is about what a patient *could* take, not what's typical.
+# A bare "PRN"/indication-only phrase ("as needed for allergic reaction") states no
+# interval and is deliberately absent -- `times_per_day` returns None for it, which
+# excludes it from the check entirely rather than assuming a number.
+_TIMES_PER_DAY: dict[str, int] = {
+    "daily": 1,
+    "QHS": 1,
+    "QHS PRN": 1,
+    "BID": 2,
+    "TID": 3,
+    "QID": 4,
+    "q8h": 3,
+    "q8h PRN": 3,
+    "q6h": 4,
+    "q6h PRN": 4,
+    "q6-8h PRN": 4,
+    "q4h": 6,
+    "q4h PRN": 6,
+    "q4-6h PRN": 6,
+}
+
+
+def times_per_day(frequency: str) -> int | None:
+    return _TIMES_PER_DAY.get(frequency)
+
+
+def exceeds_daily_max(drug: PoolDrug, dose: Dose, frequency: str) -> bool | None:
+    """True if taking `dose` at `frequency` would exceed this drug's
+    `max_daily_dose_value`. None (not checkable, not a violation) when the drug has
+    no established daily max, the frequency's doses-per-day isn't known, or the dose
+    has no numeric strength (e.g. a `%` concentration or a bare inhaler)."""
+    if drug.max_daily_dose_value is None:
+        return None
+    per_day = times_per_day(frequency)
+    if per_day is None:
+        return None
+    strength_value = _parse_numeric(dose.strength)
+    if strength_value is None:
+        return None
+    return strength_value * dose.count * per_day > drug.max_daily_dose_value
+
+
+def dedup_keys(drug: PoolDrug) -> frozenset[str]:
+    """Every key that counts as "the same drug" as this one, for within-document
+    deduplication: always its own generic name (so a brand and its own generic count
+    as one, and so do the SAME generic appearing under two different categories --
+    e.g. ciprofloxacin is both an oral antibiotic and an otic drop, with different
+    `drug_class` values), plus its `drug_class` when set (so clinically
+    interchangeable drugs count as one too -- two antibiotics, two antipsychotics).
+    Two drugs are duplicates of each other if `dedup_keys` overlaps at all."""
+    keys = {drug.generic}
+    if drug.drug_class:
+        keys.add(drug.drug_class)
+    return frozenset(keys)
+
+
+def usual_max_single_dose(drug: PoolDrug) -> float | None:
+    """The per-drug ceiling any authored Dose's strength*count must respect (see the
+    module docstring). None if the drug has no numeric-strength doses at all (e.g. a
+    bare inhaler, or a drug whose doses are all percent concentrations)."""
+    if drug.max_single_dose_value is not None:
+        return drug.max_single_dose_value
+    values = [v for dose in drug.doses if (v := _parse_numeric(dose.strength)) is not None]
+    return max(values) if values else None
 
 
 @dataclass(frozen=True)
 class CategoryProfile:
-    """Route and dosage-form notation shared across a drug category -- unlike strength
-    and frequency, these don't encode a drug-specific clinical fact, so they stay
-    category-level. See the module docstring for why strength/frequency moved to
-    per-drug."""
+    """Route notation shared across a drug category -- unlike strength/form/count,
+    a route genuinely is category-level (every oral drug can be "PO" or "by mouth").
+    See the module docstring for why strength/form/count/frequency are per-drug."""
 
     routes: tuple[str, ...]
-    dosages: tuple[str, ...]
 
 
 CATEGORY_PROFILES: dict[str, CategoryProfile] = {
-    "oral": CategoryProfile(
-        routes=("PO", "by mouth", "p.o."),
-        dosages=("1 tablet", "2 tablets", "1 capsule"),
-    ),
+    "oral": CategoryProfile(routes=("PO", "by mouth", "p.o.")),
     # Eye drops: OU/OS/OD routes -- extract_rules.py has no pattern for them.
-    "ophthalmic": CategoryProfile(
-        routes=("OU", "OS", "OD"),
-        dosages=("1 drop", "2 drops"),
-    ),
+    "ophthalmic": CategoryProfile(routes=("OU", "OS", "OD")),
     # Ear drops: AU/AS/AD routes, also absent from extract_rules.py.
-    "otic": CategoryProfile(
-        routes=("AU", "AS", "AD"),
-        dosages=("2 drops", "3-4 drops"),
-    ),
-    "topical": CategoryProfile(
-        routes=("topical", "apply to affected area"),
-        dosages=("apply a thin layer", "apply sparingly"),
-    ),
-    "inhaled": CategoryProfile(
-        routes=("INH", "inhaled"),
-        dosages=("1 puff", "2 puffs"),
-    ),
-    "subcut": CategoryProfile(
-        routes=("SC", "subcut", "subcutaneous"),
-        dosages=("1 injection", "0.5 mL"),
-    ),
+    "otic": CategoryProfile(routes=("AU", "AS", "AD")),
+    "topical": CategoryProfile(routes=("topical", "apply to affected area")),
+    "inhaled": CategoryProfile(routes=("INH", "inhaled")),
+    "subcut": CategoryProfile(routes=("SC", "subcut", "subcutaneous")),
 }
 
 # Oral steroids the generator may render as a multi-step taper (steroid_taper and the
@@ -162,336 +306,801 @@ TAPER_SCHEDULES: dict[str, tuple[tuple[str, ...], ...]] = {
 }
 TAPER_STEP_DURATIONS: tuple[str, ...] = ("x 3 days", "x 5 days", "x 7 days")
 
+
+def _tab(
+    *strengths: str, freq: tuple[str, ...] = (), prn: tuple[str, ...] = ()
+) -> tuple[Dose, ...]:
+    """One-tablet-each Dose for every listed strength -- the overwhelmingly common
+    case: a drug taken as a single tablet of whichever strength was prescribed.
+    `freq`/`prn` apply to every strength passed; call this once per strength (or use
+    a bare `Dose(...)` literal) when different strengths need different frequencies
+    -- see Dose's docstring."""
+    return tuple(Dose("1 tablet", "tablet", 1, s, freq, prn) for s in strengths)
+
+
+def _cap_dose(
+    *strengths: str, freq: tuple[str, ...] = (), prn: tuple[str, ...] = ()
+) -> tuple[Dose, ...]:
+    """One-capsule-each Dose for every listed strength."""
+    return tuple(Dose("1 capsule", "capsule", 1, s, freq, prn) for s in strengths)
+
+
+def _drop(*strengths: str) -> tuple[Dose, ...]:
+    """One-drop-each Dose for every listed strength -- real ophthalmic instructions
+    are reliably "1 drop" per affected eye per dose; multi-drop dosing is not
+    standard practice the way it legitimately is for otic drops."""
+    return tuple(Dose("1 drop", "drop", 1, s) for s in strengths)
+
+
 GENERIC_POOL: tuple[PoolDrug, ...] = (
-    # --- oral: cardiovascular / renal / metabolic, scheduled only -----------------
+    # --- oral: cardiovascular / renal / metabolic, scheduled only, 1 tablet -------
     PoolDrug(
-        "lisinopril", "oral", strengths=("5 mg", "10 mg", "20 mg", "40 mg"), frequencies=("daily",)
+        "lisinopril",
+        "oral",
+        doses=_tab("5 mg", "10 mg", "20 mg", "40 mg"),
+        frequencies=("daily",),
+        drug_class="renin_angiotensin",
     ),
-    PoolDrug("amlodipine", "oral", strengths=("2.5 mg", "5 mg", "10 mg"), frequencies=("daily",)),
-    PoolDrug("losartan", "oral", strengths=("25 mg", "50 mg", "100 mg"), frequencies=("daily",)),
     PoolDrug(
-        "metoprolol", "oral", strengths=("25 mg", "50 mg", "100 mg"), frequencies=("daily", "BID")
+        "amlodipine",
+        "oral",
+        doses=_tab("2.5 mg", "5 mg", "10 mg"),
+        frequencies=("daily",),
+        drug_class="calcium_channel_blocker",
+    ),
+    PoolDrug(
+        "losartan",
+        "oral",
+        doses=_tab("25 mg", "50 mg", "100 mg"),
+        frequencies=("daily",),
+        drug_class="renin_angiotensin",
+    ),
+    PoolDrug(
+        "metoprolol",
+        "oral",
+        doses=_tab("25 mg", "50 mg", "100 mg"),
+        frequencies=("daily", "BID"),
+        drug_class="beta_blocker",
     ),
     PoolDrug(
         "carvedilol",
         "oral",
-        strengths=("3.125 mg", "6.25 mg", "12.5 mg", "25 mg"),
+        doses=_tab("3.125 mg", "6.25 mg", "12.5 mg", "25 mg"),
         frequencies=("BID",),
-    ),
-    PoolDrug("hydrochlorothiazide", "oral", strengths=("12.5 mg", "25 mg"), frequencies=("daily",)),
-    PoolDrug(
-        "furosemide", "oral", strengths=("20 mg", "40 mg", "80 mg"), frequencies=("daily", "BID")
+        drug_class="beta_blocker",
     ),
     PoolDrug(
-        "spironolactone", "oral", strengths=("25 mg", "50 mg", "100 mg"), frequencies=("daily",)
+        "hydrochlorothiazide",
+        "oral",
+        doses=_tab("12.5 mg", "25 mg"),
+        frequencies=("daily",),
     ),
-    PoolDrug("digoxin", "oral", strengths=("0.125 mg", "0.25 mg"), frequencies=("daily",)),
-    PoolDrug("amiodarone", "oral", strengths=("100 mg", "200 mg"), frequencies=("daily",)),
+    PoolDrug(
+        "furosemide",
+        "oral",
+        doses=_tab("20 mg", "40 mg", "80 mg"),
+        frequencies=("daily", "BID"),
+    ),
+    PoolDrug(
+        "spironolactone", "oral", doses=_tab("25 mg", "50 mg", "100 mg"), frequencies=("daily",)
+    ),
+    PoolDrug("digoxin", "oral", doses=_tab("0.125 mg", "0.25 mg"), frequencies=("daily",)),
+    PoolDrug("amiodarone", "oral", doses=_tab("100 mg", "200 mg"), frequencies=("daily",)),
     PoolDrug(
         "diltiazem",
         "oral",
-        strengths=("120 mg", "180 mg", "240 mg", "300 mg"),
+        doses=_tab("120 mg", "180 mg", "240 mg", "300 mg"),
         frequencies=("daily",),
+        drug_class="calcium_channel_blocker",
     ),
     PoolDrug(
         "isosorbide mononitrate",
         "oral",
-        strengths=("30 mg", "60 mg", "120 mg"),
+        doses=_tab("30 mg", "60 mg", "120 mg"),
         frequencies=("daily",),
     ),
     PoolDrug(
         "warfarin",
         "oral",
-        strengths=("1 mg", "2 mg", "2.5 mg", "5 mg", "7.5 mg", "10 mg"),
+        doses=_tab("1 mg", "2 mg", "2.5 mg", "5 mg", "7.5 mg", "10 mg"),
         frequencies=("daily",),
     ),
-    PoolDrug("clopidogrel", "oral", strengths=("75 mg",), frequencies=("daily",)),
-    PoolDrug("apixaban", "oral", strengths=("2.5 mg", "5 mg"), frequencies=("BID",)),
-    PoolDrug("rivaroxaban", "oral", strengths=("10 mg", "15 mg", "20 mg"), frequencies=("daily",)),
-    PoolDrug("aspirin", "oral", strengths=("81 mg", "325 mg"), frequencies=("daily",)),
+    PoolDrug("clopidogrel", "oral", doses=_tab("75 mg"), frequencies=("daily",)),
+    PoolDrug(
+        "apixaban",
+        "oral",
+        doses=_tab("2.5 mg", "5 mg"),
+        frequencies=("BID",),
+        drug_class="doac",
+    ),
+    PoolDrug(
+        "rivaroxaban",
+        "oral",
+        doses=_tab("10 mg", "15 mg", "20 mg"),
+        frequencies=("daily",),
+        drug_class="doac",
+    ),
+    PoolDrug("aspirin", "oral", doses=_tab("81 mg", "325 mg"), frequencies=("daily",)),
     PoolDrug(
         "atorvastatin",
         "oral",
-        strengths=("10 mg", "20 mg", "40 mg", "80 mg"),
+        doses=_tab("10 mg", "20 mg", "40 mg", "80 mg"),
         frequencies=("QHS", "daily"),
+        drug_class="statin",
     ),
-    PoolDrug("simvastatin", "oral", strengths=("10 mg", "20 mg", "40 mg"), frequencies=("QHS",)),
+    PoolDrug(
+        "simvastatin",
+        "oral",
+        doses=_tab("10 mg", "20 mg", "40 mg"),
+        frequencies=("QHS",),
+        drug_class="statin",
+    ),
     PoolDrug(
         "rosuvastatin",
         "oral",
-        strengths=("5 mg", "10 mg", "20 mg", "40 mg"),
+        doses=_tab("5 mg", "10 mg", "20 mg", "40 mg"),
         frequencies=("daily",),
+        drug_class="statin",
     ),
     PoolDrug(
         "pravastatin",
         "oral",
-        strengths=("10 mg", "20 mg", "40 mg", "80 mg"),
+        doses=_tab("10 mg", "20 mg", "40 mg", "80 mg"),
         frequencies=("daily",),
+        drug_class="statin",
     ),
-    PoolDrug("sitagliptin", "oral", strengths=("25 mg", "50 mg", "100 mg"), frequencies=("daily",)),
-    PoolDrug("empagliflozin", "oral", strengths=("10 mg", "25 mg"), frequencies=("daily",)),
-    PoolDrug("glipizide", "oral", strengths=("5 mg", "10 mg"), frequencies=("BID",)),
-    PoolDrug("glyburide", "oral", strengths=("2.5 mg", "5 mg"), frequencies=("daily",)),
-    PoolDrug("metformin", "oral", strengths=("500 mg", "850 mg", "1000 mg"), frequencies=("BID",)),
+    PoolDrug("sitagliptin", "oral", doses=_tab("25 mg", "50 mg", "100 mg"), frequencies=("daily",)),
+    PoolDrug("empagliflozin", "oral", doses=_tab("10 mg", "25 mg"), frequencies=("daily",)),
+    PoolDrug(
+        "glipizide",
+        "oral",
+        doses=_tab("5 mg", "10 mg"),
+        frequencies=("BID",),
+        drug_class="sulfonylurea",
+    ),
+    PoolDrug(
+        "glyburide",
+        "oral",
+        doses=_tab("2.5 mg", "5 mg"),
+        frequencies=("daily",),
+        drug_class="sulfonylurea",
+    ),
+    PoolDrug("metformin", "oral", doses=_tab("500 mg", "850 mg", "1000 mg"), frequencies=("BID",)),
     PoolDrug(
         "levothyroxine",
         "oral",
-        strengths=("25 mcg", "50 mcg", "75 mcg", "88 mcg", "100 mcg", "125 mcg", "150 mcg"),
+        doses=_tab("25 mcg", "50 mcg", "75 mcg", "88 mcg", "100 mcg", "125 mcg", "150 mcg"),
         frequencies=("daily",),
     ),
-    PoolDrug("omeprazole", "oral", strengths=("20 mg", "40 mg"), frequencies=("daily",)),
-    PoolDrug("pantoprazole", "oral", strengths=("20 mg", "40 mg"), frequencies=("daily",)),
-    PoolDrug("esomeprazole", "oral", strengths=("20 mg", "40 mg"), frequencies=("daily",)),
-    PoolDrug("lansoprazole", "oral", strengths=("15 mg", "30 mg"), frequencies=("daily",)),
-    PoolDrug("famotidine", "oral", strengths=("20 mg", "40 mg"), frequencies=("daily", "BID")),
     PoolDrug(
-        "potassium chloride", "oral", strengths=("10 mEq", "20 mEq"), frequencies=("daily", "BID")
+        "omeprazole",
+        "oral",
+        doses=_cap_dose("20 mg", "40 mg"),
+        frequencies=("daily",),
+        drug_class="ppi",
     ),
-    PoolDrug("magnesium oxide", "oral", strengths=("400 mg", "500 mg"), frequencies=("daily",)),
-    PoolDrug("ferrous sulfate", "oral", strengths=("325 mg",), frequencies=("daily", "BID")),
     PoolDrug(
-        "calcium carbonate", "oral", strengths=("500 mg", "600 mg"), frequencies=("BID", "TID")
+        "pantoprazole",
+        "oral",
+        doses=_tab("20 mg", "40 mg"),
+        frequencies=("daily",),
+        drug_class="ppi",
     ),
-    PoolDrug("vitamin d", "oral", strengths=("1000 IU", "2000 IU"), frequencies=("daily",)),
-    PoolDrug("folic acid", "oral", strengths=("1 mg",), frequencies=("daily",)),
+    PoolDrug(
+        "esomeprazole",
+        "oral",
+        doses=_cap_dose("20 mg", "40 mg"),
+        frequencies=("daily",),
+        drug_class="ppi",
+    ),
+    PoolDrug(
+        "lansoprazole",
+        "oral",
+        doses=_cap_dose("15 mg", "30 mg"),
+        frequencies=("daily",),
+        drug_class="ppi",
+    ),
+    PoolDrug("famotidine", "oral", doses=_tab("20 mg", "40 mg"), frequencies=("daily", "BID")),
+    PoolDrug(
+        "potassium chloride",
+        "oral",
+        doses=(
+            Dose("1 tablet", "tablet", 1, "20 mEq"),
+            Dose("2 tablets", "tablet", 2, "10 mEq"),
+        ),
+        frequencies=("daily", "BID"),
+    ),
+    PoolDrug(
+        "magnesium oxide",
+        "oral",
+        doses=(
+            Dose("1 tablet", "tablet", 1, "400 mg"),
+            Dose("2 tablets", "tablet", 2, "400 mg"),
+        ),
+        frequencies=("daily",),
+        max_single_dose_value=800,
+    ),
+    PoolDrug("ferrous sulfate", "oral", doses=_tab("325 mg"), frequencies=("daily",)),
+    PoolDrug(
+        "calcium carbonate",
+        "oral",
+        doses=(
+            Dose("1 tablet", "tablet", 1, "500 mg"),
+            Dose("1 tablet", "tablet", 1, "600 mg"),
+            Dose("2 tablets", "tablet", 2, "500 mg"),
+        ),
+        frequencies=("BID", "TID"),
+        max_single_dose_value=1200,
+    ),
+    PoolDrug("vitamin d", "oral", doses=_cap_dose("1000 IU", "2000 IU"), frequencies=("daily",)),
+    PoolDrug("folic acid", "oral", doses=_tab("1 mg"), frequencies=("daily",)),
     # --- oral: analgesics / antiemetics / laxatives, mostly PRN-capable -----------
     PoolDrug(
         "acetaminophen",
         "oral",
-        strengths=("325 mg", "500 mg", "650 mg", "1000 mg"),
+        doses=(
+            Dose("1 tablet", "tablet", 1, "500 mg"),
+            Dose("1 tablet", "tablet", 1, "650 mg"),
+            Dose("2 tablets", "tablet", 2, "325 mg"),
+            # 1000 mg is not a single marketed tablet -- reached as 2 x 500 mg
+            # instead. At this higher per-dose total, only q6h-or-less-frequent
+            # dosing stays within the 4 g/day ceiling (4 x 1000 mg = 4000 mg,
+            # exactly at the limit); q4-6h PRN's faster end would not.
+            Dose(
+                "2 tablets",
+                "tablet",
+                2,
+                "500 mg",
+                frequencies=("q6h",),
+                prn_frequencies=("PRN", "q6h PRN"),
+            ),
+        ),
         prn_frequencies=("PRN", "q6h PRN", "q4-6h PRN"),
+        # 1000 mg (2 x 500 mg) is itself a legitimate usual single dose ("extra
+        # strength"), not a doubling of the drug's own highest single-tablet
+        # strength (650 mg) -- same reasoning as magnesium oxide/calcium carbonate.
+        max_single_dose_value=1000,
+        max_daily_dose_value=4000,
     ),
     PoolDrug(
         "ibuprofen",
         "oral",
-        strengths=("200 mg", "400 mg", "600 mg", "800 mg"),
+        doses=(
+            *_tab("400 mg", "600 mg", "800 mg"),
+            Dose("2 tablets", "tablet", 2, "200 mg"),
+        ),
         prn_frequencies=("PRN", "q6h PRN", "q6-8h PRN"),
+        drug_class="nsaid",
+        max_daily_dose_value=3200,
     ),
     PoolDrug(
         "naproxen",
         "oral",
-        strengths=("220 mg", "250 mg", "375 mg", "500 mg"),
+        doses=_tab("220 mg", "250 mg", "375 mg", "500 mg"),
         frequencies=("BID",),
         prn_frequencies=("PRN",),
+        drug_class="nsaid",
+        max_daily_dose_value=1500,
     ),
-    PoolDrug("meloxicam", "oral", strengths=("7.5 mg", "15 mg"), frequencies=("daily",)),
     PoolDrug(
-        "tramadol", "oral", strengths=("50 mg", "100 mg"), prn_frequencies=("PRN", "q4-6h PRN")
+        "meloxicam",
+        "oral",
+        doses=_tab("7.5 mg", "15 mg"),
+        frequencies=("daily",),
+        drug_class="nsaid",
+    ),
+    PoolDrug(
+        "tramadol",
+        "oral",
+        doses=_tab("50 mg", "100 mg"),
+        prn_frequencies=("PRN", "q4-6h PRN"),
+        drug_class="opioid",
     ),
     PoolDrug(
         "oxycodone",
         "oral",
-        strengths=("5 mg", "10 mg", "15 mg", "20 mg"),
+        doses=_tab("5 mg", "10 mg", "15 mg", "20 mg"),
         prn_frequencies=("PRN", "q4-6h PRN"),
+        drug_class="opioid",
     ),
-    PoolDrug("morphine", "oral", strengths=("15 mg", "30 mg"), prn_frequencies=("PRN", "q4h PRN")),
+    PoolDrug(
+        "morphine",
+        "oral",
+        doses=_tab("15 mg", "30 mg"),
+        prn_frequencies=("PRN", "q4h PRN"),
+        drug_class="opioid",
+    ),
     PoolDrug(
         "diphenhydramine",
         "oral",
-        strengths=("25 mg", "50 mg"),
+        doses=_cap_dose("25 mg", "50 mg"),
         frequencies=("QHS",),
         prn_frequencies=("PRN", "q6h PRN"),
+        max_daily_dose_value=300,
     ),
-    PoolDrug("docusate", "oral", strengths=("100 mg",), frequencies=("BID",)),
+    PoolDrug("docusate", "oral", doses=_cap_dose("100 mg"), frequencies=("BID",)),
     PoolDrug(
         "bisacodyl",
         "oral",
-        strengths=("5 mg", "10 mg"),
+        doses=_tab("5 mg", "10 mg"),
         frequencies=("daily",),
         prn_frequencies=("PRN",),
     ),
     PoolDrug(
         "polyethylene glycol 3350",
         "oral",
-        strengths=("17 g",),
+        doses=(Dose("1 packet", "packet", 1, "17 g"),),
         frequencies=("daily",),
         prn_frequencies=("PRN",),
     ),
-    PoolDrug("ondansetron", "oral", strengths=("4 mg", "8 mg"), prn_frequencies=("PRN", "q8h PRN")),
     PoolDrug(
-        "promethazine", "oral", strengths=("12.5 mg", "25 mg"), prn_frequencies=("PRN", "q6h PRN")
+        "ondansetron",
+        "oral",
+        doses=_tab("4 mg", "8 mg"),
+        prn_frequencies=("PRN", "q8h PRN"),
+    ),
+    PoolDrug(
+        "promethazine",
+        "oral",
+        doses=_tab("12.5 mg", "25 mg"),
+        prn_frequencies=("PRN", "q6h PRN"),
     ),
     PoolDrug(
         "metoclopramide",
         "oral",
-        strengths=("5 mg", "10 mg"),
+        doses=_tab("5 mg", "10 mg"),
         frequencies=("QID",),
         prn_frequencies=("PRN",),
     ),
     PoolDrug(
         "cyclobenzaprine",
         "oral",
-        strengths=("5 mg", "10 mg"),
+        doses=_tab("5 mg", "10 mg"),
         frequencies=("TID",),
         prn_frequencies=("PRN",),
     ),
     # --- oral: psych / sedative-hypnotic, some PRN-capable ------------------------
-    PoolDrug("trazodone", "oral", strengths=("50 mg", "100 mg", "150 mg"), frequencies=("QHS",)),
-    PoolDrug("sertraline", "oral", strengths=("25 mg", "50 mg", "100 mg"), frequencies=("daily",)),
-    PoolDrug("citalopram", "oral", strengths=("10 mg", "20 mg", "40 mg"), frequencies=("daily",)),
-    PoolDrug("escitalopram", "oral", strengths=("5 mg", "10 mg", "20 mg"), frequencies=("daily",)),
-    PoolDrug("duloxetine", "oral", strengths=("20 mg", "30 mg", "60 mg"), frequencies=("daily",)),
     PoolDrug(
-        "venlafaxine", "oral", strengths=("37.5 mg", "75 mg", "150 mg"), frequencies=("daily",)
+        "trazodone",
+        "oral",
+        doses=_tab("50 mg", "100 mg", "150 mg"),
+        frequencies=("QHS",),
     ),
-    PoolDrug("bupropion", "oral", strengths=("100 mg", "150 mg", "300 mg"), frequencies=("daily",)),
     PoolDrug(
-        "quetiapine", "oral", strengths=("25 mg", "50 mg", "100 mg", "200 mg"), frequencies=("QHS",)
+        "sertraline",
+        "oral",
+        doses=_tab("25 mg", "50 mg", "100 mg"),
+        frequencies=("daily",),
+        drug_class="serotonergic_antidepressant",
     ),
-    PoolDrug("risperidone", "oral", strengths=("0.5 mg", "1 mg", "2 mg"), frequencies=("daily",)),
-    PoolDrug("olanzapine", "oral", strengths=("2.5 mg", "5 mg", "10 mg"), frequencies=("QHS",)),
-    PoolDrug("lithium", "oral", strengths=("300 mg", "450 mg"), frequencies=("BID",)),
-    PoolDrug("valproic acid", "oral", strengths=("250 mg", "500 mg"), frequencies=("BID",)),
+    PoolDrug(
+        "citalopram",
+        "oral",
+        doses=_tab("10 mg", "20 mg", "40 mg"),
+        frequencies=("daily",),
+        drug_class="serotonergic_antidepressant",
+    ),
+    PoolDrug(
+        "escitalopram",
+        "oral",
+        doses=_tab("5 mg", "10 mg", "20 mg"),
+        frequencies=("daily",),
+        drug_class="serotonergic_antidepressant",
+    ),
+    PoolDrug(
+        "duloxetine",
+        "oral",
+        doses=_cap_dose("20 mg", "30 mg", "60 mg"),
+        frequencies=("daily",),
+        drug_class="serotonergic_antidepressant",
+    ),
+    PoolDrug(
+        "venlafaxine",
+        "oral",
+        doses=_cap_dose("37.5 mg", "75 mg", "150 mg"),
+        frequencies=("daily",),
+        drug_class="serotonergic_antidepressant",
+    ),
+    PoolDrug(
+        "bupropion",
+        "oral",
+        # Immediate-release (100 mg) is BID/TID; sustained/extended-release (150 mg,
+        # 300 mg) is daily or BID -- "100 mg daily" is not a real regimen.
+        doses=(
+            Dose("1 tablet", "tablet", 1, "100 mg", frequencies=("BID", "TID")),
+            Dose("1 tablet", "tablet", 1, "150 mg", frequencies=("daily", "BID")),
+            Dose("1 tablet", "tablet", 1, "300 mg", frequencies=("daily",)),
+        ),
+        max_daily_dose_value=450,
+    ),
+    PoolDrug(
+        "quetiapine",
+        "oral",
+        doses=_tab("25 mg", "50 mg", "100 mg", "200 mg"),
+        frequencies=("QHS",),
+        drug_class="antipsychotic",
+    ),
+    PoolDrug(
+        "risperidone",
+        "oral",
+        doses=_tab("0.5 mg", "1 mg", "2 mg"),
+        frequencies=("daily",),
+        drug_class="antipsychotic",
+    ),
+    PoolDrug(
+        "olanzapine",
+        "oral",
+        doses=_tab("2.5 mg", "5 mg", "10 mg"),
+        frequencies=("QHS",),
+        drug_class="antipsychotic",
+    ),
+    PoolDrug("lithium", "oral", doses=_cap_dose("300 mg", "450 mg"), frequencies=("BID",)),
+    PoolDrug("valproic acid", "oral", doses=_cap_dose("250 mg", "500 mg"), frequencies=("BID",)),
     PoolDrug(
         "levetiracetam",
         "oral",
-        strengths=("250 mg", "500 mg", "750 mg", "1000 mg"),
+        doses=_tab("250 mg", "500 mg", "750 mg", "1000 mg"),
         frequencies=("BID",),
     ),
     PoolDrug(
         "lamotrigine",
         "oral",
-        strengths=("25 mg", "50 mg", "100 mg", "200 mg"),
+        doses=_tab("25 mg", "50 mg", "100 mg", "200 mg"),
         frequencies=("BID",),
     ),
-    PoolDrug("phenytoin", "oral", strengths=("100 mg",), frequencies=("TID",)),
+    PoolDrug("phenytoin", "oral", doses=_cap_dose("100 mg"), frequencies=("TID",)),
     PoolDrug(
         "alprazolam",
         "oral",
-        strengths=("0.25 mg", "0.5 mg", "1 mg"),
+        doses=_tab("0.25 mg", "0.5 mg", "1 mg"),
         frequencies=("TID",),
         prn_frequencies=("PRN",),
+        drug_class="benzodiazepine",
     ),
     PoolDrug(
         "lorazepam",
         "oral",
-        strengths=("0.5 mg", "1 mg", "2 mg"),
+        doses=_tab("0.5 mg", "1 mg", "2 mg"),
         frequencies=("BID", "TID"),
         prn_frequencies=("PRN",),
+        drug_class="benzodiazepine",
     ),
-    PoolDrug("clonazepam", "oral", strengths=("0.5 mg", "1 mg", "2 mg"), frequencies=("BID",)),
+    PoolDrug(
+        "clonazepam",
+        "oral",
+        doses=_tab("0.5 mg", "1 mg", "2 mg"),
+        frequencies=("BID",),
+        drug_class="benzodiazepine",
+    ),
     PoolDrug(
         "diazepam",
         "oral",
-        strengths=("2 mg", "5 mg", "10 mg"),
+        doses=_tab("2 mg", "5 mg", "10 mg"),
         frequencies=("BID", "TID"),
         prn_frequencies=("PRN",),
+        drug_class="benzodiazepine",
     ),
-    PoolDrug("zolpidem", "oral", strengths=("5 mg", "10 mg"), prn_frequencies=("QHS PRN",)),
+    PoolDrug(
+        "zolpidem",
+        "oral",
+        doses=_tab("5 mg", "10 mg"),
+        prn_frequencies=("QHS PRN",),
+    ),
     # --- oral: steroids outside a taper (plain maintenance dose) ------------------
     PoolDrug(
         "prednisone",
         "oral",
         taperable=True,
-        strengths=("5 mg", "10 mg", "20 mg"),
+        doses=_tab("5 mg", "10 mg", "20 mg"),
         frequencies=("daily",),
     ),
     PoolDrug(
         "methylprednisolone",
         "oral",
         taperable=True,
-        strengths=("4 mg", "8 mg"),
+        doses=_tab("4 mg", "8 mg"),
         frequencies=("daily",),
     ),
     PoolDrug(
         "dexamethasone",
         "oral",
         taperable=True,
-        strengths=("0.5 mg", "1 mg", "2 mg"),
+        doses=_tab("0.5 mg", "1 mg", "2 mg"),
         frequencies=("daily",),
     ),
     # --- oral: allergy ------------------------------------------------------------
-    PoolDrug("montelukast", "oral", strengths=("10 mg",), frequencies=("QHS",)),
-    PoolDrug("loratadine", "oral", strengths=("10 mg",), frequencies=("daily",)),
-    PoolDrug("cetirizine", "oral", strengths=("5 mg", "10 mg"), frequencies=("daily",)),
-    PoolDrug("fexofenadine", "oral", strengths=("60 mg", "180 mg"), frequencies=("daily", "BID")),
+    PoolDrug("montelukast", "oral", doses=_tab("10 mg"), frequencies=("QHS",)),
+    PoolDrug("loratadine", "oral", doses=_tab("10 mg"), frequencies=("daily",)),
+    PoolDrug("cetirizine", "oral", doses=_tab("5 mg", "10 mg"), frequencies=("daily",)),
+    PoolDrug(
+        "fexofenadine",
+        "oral",
+        # 60 mg is BID; 180 mg is the once-daily strength -- not interchangeable.
+        doses=(
+            Dose("1 tablet", "tablet", 1, "60 mg", frequencies=("BID",)),
+            Dose("1 tablet", "tablet", 1, "180 mg", frequencies=("daily",)),
+        ),
+    ),
     # --- oral: antibiotics / antivirals / antifungals, scheduled, short course ----
     PoolDrug(
-        "amoxicillin", "oral", strengths=("250 mg", "500 mg", "875 mg"), frequencies=("BID", "TID")
+        "amoxicillin",
+        "oral",
+        doses=_cap_dose("250 mg", "500 mg", "875 mg"),
+        frequencies=("BID", "TID"),
+        drug_class="oral_antibiotic",
     ),
-    PoolDrug("azithromycin", "oral", strengths=("250 mg", "500 mg"), frequencies=("daily",)),
     PoolDrug(
-        "ciprofloxacin", "oral", strengths=("250 mg", "500 mg", "750 mg"), frequencies=("BID",)
+        "azithromycin",
+        "oral",
+        doses=_tab("250 mg", "500 mg"),
+        frequencies=("daily",),
+        drug_class="oral_antibiotic",
     ),
     PoolDrug(
-        "levofloxacin", "oral", strengths=("250 mg", "500 mg", "750 mg"), frequencies=("daily",)
+        "ciprofloxacin",
+        "oral",
+        doses=_tab("250 mg", "500 mg", "750 mg"),
+        frequencies=("BID",),
+        drug_class="oral_antibiotic",
     ),
-    PoolDrug("doxycycline", "oral", strengths=("50 mg", "100 mg"), frequencies=("BID",)),
-    PoolDrug("cephalexin", "oral", strengths=("250 mg", "500 mg"), frequencies=("QID",)),
-    PoolDrug("clindamycin", "oral", strengths=("150 mg", "300 mg", "450 mg"), frequencies=("QID",)),
-    PoolDrug("metronidazole", "oral", strengths=("250 mg", "500 mg"), frequencies=("TID", "BID")),
-    PoolDrug("nitrofurantoin", "oral", strengths=("50 mg", "100 mg"), frequencies=("BID",)),
     PoolDrug(
-        "fluconazole", "oral", strengths=("100 mg", "150 mg", "200 mg"), frequencies=("daily",)
+        "levofloxacin",
+        "oral",
+        doses=_tab("250 mg", "500 mg", "750 mg"),
+        frequencies=("daily",),
+        drug_class="oral_antibiotic",
     ),
-    PoolDrug("valacyclovir", "oral", strengths=("500 mg", "1000 mg"), frequencies=("BID",)),
-    PoolDrug("oseltamivir", "oral", strengths=("75 mg",), frequencies=("BID",)),
+    PoolDrug(
+        "doxycycline",
+        "oral",
+        doses=(
+            Dose("1 capsule", "capsule", 1, "100 mg"),
+            Dose("2 capsules", "capsule", 2, "50 mg"),
+        ),
+        frequencies=("BID",),
+        drug_class="oral_antibiotic",
+    ),
+    PoolDrug(
+        "cephalexin",
+        "oral",
+        doses=_cap_dose("250 mg", "500 mg"),
+        frequencies=("QID",),
+        drug_class="oral_antibiotic",
+    ),
+    PoolDrug(
+        "clindamycin",
+        "oral",
+        doses=_cap_dose("150 mg", "300 mg", "450 mg"),
+        frequencies=("QID",),
+        drug_class="oral_antibiotic",
+    ),
+    PoolDrug(
+        "metronidazole",
+        "oral",
+        doses=_tab("250 mg", "500 mg"),
+        frequencies=("TID", "BID"),
+        drug_class="oral_antibiotic",
+    ),
+    PoolDrug(
+        "nitrofurantoin",
+        "oral",
+        doses=_cap_dose("50 mg", "100 mg"),
+        frequencies=("BID",),
+        drug_class="oral_antibiotic",
+    ),
+    PoolDrug(
+        "fluconazole", "oral", doses=_tab("100 mg", "150 mg", "200 mg"), frequencies=("daily",)
+    ),
+    PoolDrug("valacyclovir", "oral", doses=_tab("500 mg", "1000 mg"), frequencies=("BID",)),
+    PoolDrug("oseltamivir", "oral", doses=_cap_dose("75 mg"), frequencies=("BID",)),
     # --- oral: other chronic maintenance -------------------------------------------
-    PoolDrug("hydroxychloroquine", "oral", strengths=("200 mg",), frequencies=("daily", "BID")),
-    PoolDrug("allopurinol", "oral", strengths=("100 mg", "300 mg"), frequencies=("daily",)),
-    PoolDrug("finasteride", "oral", strengths=("5 mg",), frequencies=("daily",)),
-    PoolDrug("tamsulosin", "oral", strengths=("0.4 mg", "0.8 mg"), frequencies=("QHS",)),
+    PoolDrug(
+        "hydroxychloroquine",
+        "oral",
+        doses=_tab("200 mg"),
+        frequencies=("daily", "BID"),
+    ),
+    PoolDrug("allopurinol", "oral", doses=_tab("100 mg", "300 mg"), frequencies=("daily",)),
+    PoolDrug("finasteride", "oral", doses=_tab("5 mg"), frequencies=("daily",)),
+    PoolDrug("tamsulosin", "oral", doses=_cap_dose("0.4 mg", "0.8 mg"), frequencies=("QHS",)),
     PoolDrug(
         "gabapentin",
         "oral",
-        strengths=("100 mg", "300 mg", "400 mg", "600 mg", "800 mg"),
+        doses=(
+            *_cap_dose("100 mg", "300 mg", "400 mg"),
+            *_tab("600 mg", "800 mg"),
+            Dose("2 capsules", "capsule", 2, "300 mg"),
+        ),
         frequencies=("TID",),
     ),
-    # --- ophthalmic: all scheduled, never PRN --------------------------------------
-    PoolDrug("latanoprost", "ophthalmic", strengths=("0.005%",), frequencies=("QHS",)),
-    PoolDrug("travoprost", "ophthalmic", strengths=("0.004%",), frequencies=("QHS",)),
-    PoolDrug("bimatoprost", "ophthalmic", strengths=("0.01%", "0.03%"), frequencies=("QHS",)),
-    PoolDrug("timolol", "ophthalmic", strengths=("0.25%", "0.5%"), frequencies=("BID",)),
+    # --- ophthalmic: all scheduled, never PRN, always exactly 1 drop --------------
     PoolDrug(
-        "brimonidine", "ophthalmic", strengths=("0.1%", "0.15%", "0.2%"), frequencies=("TID",)
+        "latanoprost",
+        "ophthalmic",
+        doses=_drop("0.005%"),
+        frequencies=("QHS",),
+        drug_class="ophthalmic_prostaglandin",
     ),
-    PoolDrug("dorzolamide", "ophthalmic", strengths=("2%",), frequencies=("TID",)),
-    PoolDrug("pilocarpine", "ophthalmic", strengths=("1%", "2%", "4%"), frequencies=("QID",)),
-    PoolDrug("prednisolone acetate", "ophthalmic", strengths=("1%",), frequencies=("QID",)),
-    PoolDrug("erythromycin", "ophthalmic", strengths=("0.5%",), frequencies=("BID",)),
-    PoolDrug("tobramycin", "ophthalmic", strengths=("0.3%",), frequencies=("QID",)),
-    PoolDrug("gentamicin", "ophthalmic", strengths=("0.3%",), frequencies=("QID",)),
-    # --- otic: all scheduled ---------------------------------------------------------
-    PoolDrug("ofloxacin", "otic", strengths=("0.3%",), frequencies=("BID",)),
-    PoolDrug("ciprofloxacin", "otic", strengths=("0.2%",), frequencies=("BID",)),
-    # --- topical: all scheduled -----------------------------------------------------
-    PoolDrug("mupirocin", "topical", strengths=("2%",), frequencies=("TID",)),
-    PoolDrug("clotrimazole", "topical", strengths=("1%",), frequencies=("BID",)),
-    PoolDrug("hydrocortisone", "topical", strengths=("1%", "2.5%"), frequencies=("BID",)),
-    PoolDrug("diclofenac", "topical", strengths=("1%",), frequencies=("QID",)),
-    PoolDrug("triamcinolone", "topical", strengths=("0.1%", "0.5%"), frequencies=("BID",)),
     PoolDrug(
-        "bacitracin", "topical", frequencies=("BID", "TID")
-    ),  # no strength conventionally stated
-    # --- inhaled: rescue (PRN-capable) vs. controller (scheduled only) -------------
-    PoolDrug("albuterol", "inhaled", frequencies=("QID",), prn_frequencies=("PRN", "q4h PRN")),
-    PoolDrug("ipratropium", "inhaled", frequencies=("QID",), prn_frequencies=("PRN", "q6h PRN")),
-    PoolDrug("fluticasone", "inhaled", frequencies=("BID",)),
-    PoolDrug("budesonide", "inhaled", frequencies=("BID",)),
-    PoolDrug("tiotropium", "inhaled", frequencies=("daily",)),
-    PoolDrug("salmeterol", "inhaled", frequencies=("BID",)),
-    # --- subcutaneous/injectable: scheduled unless noted (epinephrine is PRN-only) --
-    PoolDrug("enoxaparin", "subcut", strengths=("30 mg", "40 mg"), frequencies=("daily", "BID")),
-    PoolDrug("heparin", "subcut", strengths=("5000 units",), frequencies=("BID", "TID")),
+        "travoprost",
+        "ophthalmic",
+        doses=_drop("0.004%"),
+        frequencies=("QHS",),
+        drug_class="ophthalmic_prostaglandin",
+    ),
+    PoolDrug(
+        "bimatoprost",
+        "ophthalmic",
+        doses=_drop("0.01%", "0.03%"),
+        frequencies=("QHS",),
+        drug_class="ophthalmic_prostaglandin",
+    ),
+    PoolDrug("timolol", "ophthalmic", doses=_drop("0.25%", "0.5%"), frequencies=("BID",)),
+    PoolDrug(
+        "brimonidine",
+        "ophthalmic",
+        doses=_drop("0.1%", "0.15%", "0.2%"),
+        frequencies=("TID",),
+    ),
+    PoolDrug("dorzolamide", "ophthalmic", doses=_drop("2%"), frequencies=("TID",)),
+    PoolDrug("pilocarpine", "ophthalmic", doses=_drop("1%", "2%", "4%"), frequencies=("QID",)),
+    PoolDrug(
+        "prednisolone acetate",
+        "ophthalmic",
+        doses=_drop("1%"),
+        frequencies=("QID",),
+    ),
+    # Ophthalmic erythromycin is dispensed as an OINTMENT, not drops.
+    PoolDrug(
+        "erythromycin",
+        "ophthalmic",
+        doses=(Dose("apply a small ribbon", "apply", 1, "0.5%"),),
+        frequencies=("BID",),
+    ),
+    PoolDrug("tobramycin", "ophthalmic", doses=_drop("0.3%"), frequencies=("QID",)),
+    PoolDrug("gentamicin", "ophthalmic", doses=_drop("0.3%"), frequencies=("QID",)),
+    # --- otic: all scheduled. Otic (unlike ophthalmic) drop counts legitimately run
+    # higher than 1 in real labeling; "5 drops" is a representative simplification,
+    # not a specific product's exact labeled count. ---------------------------------
+    PoolDrug(
+        "ofloxacin",
+        "otic",
+        doses=(Dose("5 drops", "drop", 5, "0.3%"),),
+        frequencies=("BID",),
+    ),
+    PoolDrug(
+        "ciprofloxacin",
+        "otic",
+        doses=(Dose("5 drops", "drop", 5, "0.2%"),),
+        frequencies=("BID",),
+    ),
+    # --- topical: all scheduled -----------------------------------------------------
+    PoolDrug(
+        "mupirocin",
+        "topical",
+        doses=(Dose("apply a thin layer", "apply", 1, "2%"),),
+        frequencies=("TID",),
+    ),
+    PoolDrug(
+        "clotrimazole",
+        "topical",
+        doses=(Dose("apply a thin layer", "apply", 1, "1%"),),
+        frequencies=("BID",),
+    ),
+    PoolDrug(
+        "hydrocortisone",
+        "topical",
+        doses=(
+            Dose("apply a thin layer", "apply", 1, "1%"),
+            Dose("apply a thin layer", "apply", 1, "2.5%"),
+        ),
+        frequencies=("BID",),
+    ),
+    PoolDrug(
+        "diclofenac",
+        "topical",
+        doses=(Dose("apply as directed", "apply", 1, "1%"),),
+        frequencies=("QID",),
+    ),
+    PoolDrug(
+        "triamcinolone",
+        "topical",
+        doses=(
+            Dose("apply a thin layer", "apply", 1, "0.1%"),
+            Dose("apply a thin layer", "apply", 1, "0.5%"),
+        ),
+        frequencies=("BID",),
+    ),
+    PoolDrug(
+        "bacitracin",
+        "topical",
+        doses=(Dose("apply a thin layer", "apply", 1, None),),
+        frequencies=("BID", "TID"),
+    ),
+    # --- inhaled: rescue (PRN-capable, 2 puffs) vs. controller (scheduled, 1 puff) -
+    PoolDrug(
+        "albuterol",
+        "inhaled",
+        doses=(Dose("2 puffs", "puff", 2, None),),
+        frequencies=("QID",),
+        prn_frequencies=("PRN", "q4h PRN"),
+    ),
+    # Ipratropium is a scheduled maintenance bronchodilator, not a rescue agent the
+    # way albuterol is -- it has no PRN frequency.
+    PoolDrug(
+        "ipratropium",
+        "inhaled",
+        doses=(Dose("2 puffs", "puff", 2, None),),
+        frequencies=("QID",),
+    ),
+    PoolDrug(
+        "fluticasone",
+        "inhaled",
+        doses=(Dose("1 puff", "puff", 1, None),),
+        frequencies=("BID",),
+        drug_class="inhaled_corticosteroid",
+    ),
+    PoolDrug(
+        "budesonide",
+        "inhaled",
+        doses=(Dose("1 puff", "puff", 1, None),),
+        frequencies=("BID",),
+        drug_class="inhaled_corticosteroid",
+    ),
+    PoolDrug(
+        "tiotropium",
+        "inhaled",
+        doses=(Dose("1 puff", "puff", 1, None),),
+        frequencies=("daily",),
+    ),
+    PoolDrug(
+        "salmeterol",
+        "inhaled",
+        doses=(Dose("1 puff", "puff", 1, None),),
+        frequencies=("BID",),
+    ),
+    # --- subcutaneous/injectable: 1 injection; epinephrine is PRN-only -------------
+    PoolDrug(
+        "enoxaparin",
+        "subcut",
+        doses=(
+            Dose("1 injection", "injection", 1, "30 mg"),
+            Dose("1 injection", "injection", 1, "40 mg"),
+        ),
+        frequencies=("daily", "BID"),
+    ),
+    PoolDrug(
+        "heparin",
+        "subcut",
+        doses=(Dose("1 injection", "injection", 1, "5000 units"),),
+        frequencies=("BID", "TID"),
+    ),
     PoolDrug(
         "insulin glargine",
         "subcut",
-        strengths=("10 units", "20 units", "30 units", "40 units"),
+        doses=tuple(Dose("1 injection", "injection", 1, f"{n} units") for n in (10, 20, 30, 40)),
         frequencies=("daily", "QHS"),
     ),
     PoolDrug(
         "insulin lispro",
         "subcut",
-        strengths=("4 units", "6 units", "8 units", "10 units"),
+        doses=tuple(Dose("1 injection", "injection", 1, f"{n} units") for n in (4, 6, 8, 10)),
         frequencies=("TID",),
     ),
     PoolDrug(
-        "liraglutide", "subcut", strengths=("0.6 mg", "1.2 mg", "1.8 mg"), frequencies=("daily",)
+        "liraglutide",
+        "subcut",
+        doses=(
+            Dose("1 injection", "injection", 1, "0.6 mg"),
+            Dose("1 injection", "injection", 1, "1.2 mg"),
+            Dose("1 injection", "injection", 1, "1.8 mg"),
+        ),
+        frequencies=("daily",),
     ),
     PoolDrug(
         "epinephrine",
         "subcut",
-        strengths=("0.3 mg",),
+        doses=(Dose("1 injection", "injection", 1, "0.3 mg"),),
         prn_frequencies=("PRN", "as needed for allergic reaction"),
     ),
 )
@@ -499,174 +1108,266 @@ GENERIC_POOL: tuple[PoolDrug, ...] = (
 # Brand-name entries. `generic` names the ingredient this brand is rendered with a
 # `generic` field pointing to (see SyntheticMedication) -- every value here must exist
 # as a GENERIC_POOL entry's `generic`, checked in tests/test_synthetic_templates.py.
-# Strengths/frequencies are copied from the matching GENERIC_POOL entry, not
-# re-guessed, so a brand never drifts from its own ingredient's real dosing (checked in
-# tests/test_synthetic_templates.py).
+# Doses/frequencies/drug_class are copied from the matching GENERIC_POOL entry, not
+# re-guessed, so a brand never drifts from its own ingredient's real dosing (checked
+# in tests/test_synthetic_templates.py).
 BRAND_POOL: tuple[PoolDrug, ...] = (
     PoolDrug(
         "atorvastatin",
         "oral",
         brand="lipitor",
-        strengths=("10 mg", "20 mg", "40 mg", "80 mg"),
+        doses=_tab("10 mg", "20 mg", "40 mg", "80 mg"),
         frequencies=("QHS", "daily"),
+        drug_class="statin",
     ),
     PoolDrug(
         "amlodipine",
         "oral",
         brand="norvasc",
-        strengths=("2.5 mg", "5 mg", "10 mg"),
+        doses=_tab("2.5 mg", "5 mg", "10 mg"),
         frequencies=("daily",),
+        drug_class="calcium_channel_blocker",
     ),
     PoolDrug(
         "metformin",
         "oral",
         brand="glucophage",
-        strengths=("500 mg", "850 mg", "1000 mg"),
+        doses=_tab("500 mg", "850 mg", "1000 mg"),
         frequencies=("BID",),
     ),
     PoolDrug(
         "losartan",
         "oral",
         brand="cozaar",
-        strengths=("25 mg", "50 mg", "100 mg"),
+        doses=_tab("25 mg", "50 mg", "100 mg"),
         frequencies=("daily",),
+        drug_class="renin_angiotensin",
     ),
     PoolDrug(
         "furosemide",
         "oral",
         brand="lasix",
-        strengths=("20 mg", "40 mg", "80 mg"),
+        doses=_tab("20 mg", "40 mg", "80 mg"),
         frequencies=("daily", "BID"),
     ),
     PoolDrug(
         "levothyroxine",
         "oral",
         brand="synthroid",
-        strengths=("25 mcg", "50 mcg", "75 mcg", "88 mcg", "100 mcg", "125 mcg", "150 mcg"),
+        doses=_tab("25 mcg", "50 mcg", "75 mcg", "88 mcg", "100 mcg", "125 mcg", "150 mcg"),
         frequencies=("daily",),
     ),
     PoolDrug(
-        "omeprazole", "oral", brand="prilosec", strengths=("20 mg", "40 mg"), frequencies=("daily",)
+        "omeprazole",
+        "oral",
+        brand="prilosec",
+        doses=_cap_dose("20 mg", "40 mg"),
+        frequencies=("daily",),
+        drug_class="ppi",
     ),
     PoolDrug(
         "acetaminophen",
         "oral",
         brand="tylenol",
-        strengths=("325 mg", "500 mg", "650 mg", "1000 mg"),
+        doses=(
+            Dose("1 tablet", "tablet", 1, "500 mg"),
+            Dose("1 tablet", "tablet", 1, "650 mg"),
+            Dose("2 tablets", "tablet", 2, "325 mg"),
+            Dose(
+                "2 tablets",
+                "tablet",
+                2,
+                "500 mg",
+                frequencies=("q6h",),
+                prn_frequencies=("PRN", "q6h PRN"),
+            ),
+        ),
         prn_frequencies=("PRN", "q6h PRN", "q4-6h PRN"),
+        # 1000 mg (2 x 500 mg) is itself a legitimate usual single dose ("extra
+        # strength"), not a doubling of the drug's own highest single-tablet
+        # strength (650 mg) -- same reasoning as magnesium oxide/calcium carbonate.
+        max_single_dose_value=1000,
+        max_daily_dose_value=4000,
     ),
     PoolDrug(
         "ibuprofen",
         "oral",
         brand="advil",
-        strengths=("200 mg", "400 mg", "600 mg", "800 mg"),
+        doses=(
+            *_tab("400 mg", "600 mg", "800 mg"),
+            Dose("2 tablets", "tablet", 2, "200 mg"),
+        ),
         prn_frequencies=("PRN", "q6h PRN", "q6-8h PRN"),
+        drug_class="nsaid",
+        max_daily_dose_value=3200,
     ),
     PoolDrug(
         "gabapentin",
         "oral",
         brand="neurontin",
-        strengths=("100 mg", "300 mg", "400 mg", "600 mg", "800 mg"),
+        doses=(
+            *_cap_dose("100 mg", "300 mg", "400 mg"),
+            *_tab("600 mg", "800 mg"),
+            Dose("2 capsules", "capsule", 2, "300 mg"),
+        ),
         frequencies=("TID",),
     ),
     PoolDrug(
         "sertraline",
         "oral",
         brand="zoloft",
-        strengths=("25 mg", "50 mg", "100 mg"),
+        doses=_tab("25 mg", "50 mg", "100 mg"),
         frequencies=("daily",),
+        drug_class="serotonergic_antidepressant",
     ),
     PoolDrug(
         "alprazolam",
         "oral",
         brand="xanax",
-        strengths=("0.25 mg", "0.5 mg", "1 mg"),
+        doses=_tab("0.25 mg", "0.5 mg", "1 mg"),
         frequencies=("TID",),
         prn_frequencies=("PRN",),
+        drug_class="benzodiazepine",
     ),
     PoolDrug(
         "azithromycin",
         "oral",
         brand="zithromax",
-        strengths=("250 mg", "500 mg"),
+        doses=_tab("250 mg", "500 mg"),
         frequencies=("daily",),
+        drug_class="oral_antibiotic",
     ),
     PoolDrug(
         "ciprofloxacin",
         "oral",
         brand="cipro",
-        strengths=("250 mg", "500 mg", "750 mg"),
+        doses=_tab("250 mg", "500 mg", "750 mg"),
         frequencies=("BID",),
+        drug_class="oral_antibiotic",
     ),
     PoolDrug(
-        "cephalexin", "oral", brand="keflex", strengths=("250 mg", "500 mg"), frequencies=("QID",)
+        "cephalexin",
+        "oral",
+        brand="keflex",
+        doses=_cap_dose("250 mg", "500 mg"),
+        frequencies=("QID",),
+        drug_class="oral_antibiotic",
     ),
-    PoolDrug("clopidogrel", "oral", brand="plavix", strengths=("75 mg",), frequencies=("daily",)),
+    PoolDrug("clopidogrel", "oral", brand="plavix", doses=_tab("75 mg"), frequencies=("daily",)),
     PoolDrug(
         "warfarin",
         "oral",
         brand="coumadin",
-        strengths=("1 mg", "2 mg", "2.5 mg", "5 mg", "7.5 mg", "10 mg"),
+        doses=_tab("1 mg", "2 mg", "2.5 mg", "5 mg", "7.5 mg", "10 mg"),
         frequencies=("daily",),
     ),
     PoolDrug(
-        "apixaban", "oral", brand="eliquis", strengths=("2.5 mg", "5 mg"), frequencies=("BID",)
+        "apixaban",
+        "oral",
+        brand="eliquis",
+        doses=_tab("2.5 mg", "5 mg"),
+        frequencies=("BID",),
+        drug_class="doac",
     ),
     PoolDrug(
         "sitagliptin",
         "oral",
         brand="januvia",
-        strengths=("25 mg", "50 mg", "100 mg"),
+        doses=_tab("25 mg", "50 mg", "100 mg"),
         frequencies=("daily",),
     ),
-    PoolDrug("montelukast", "oral", brand="singulair", strengths=("10 mg",), frequencies=("QHS",)),
+    PoolDrug("montelukast", "oral", brand="singulair", doses=_tab("10 mg"), frequencies=("QHS",)),
     PoolDrug(
-        "latanoprost", "ophthalmic", brand="xalatan", strengths=("0.005%",), frequencies=("QHS",)
+        "latanoprost",
+        "ophthalmic",
+        brand="xalatan",
+        doses=_drop("0.005%"),
+        frequencies=("QHS",),
+        drug_class="ophthalmic_prostaglandin",
     ),
     PoolDrug(
-        "timolol", "ophthalmic", brand="timoptic", strengths=("0.25%", "0.5%"), frequencies=("BID",)
+        "timolol",
+        "ophthalmic",
+        brand="timoptic",
+        doses=_drop("0.25%", "0.5%"),
+        frequencies=("BID",),
     ),
     PoolDrug(
         "brimonidine",
         "ophthalmic",
         brand="alphagan",
-        strengths=("0.1%", "0.15%", "0.2%"),
+        doses=_drop("0.1%", "0.15%", "0.2%"),
         frequencies=("TID",),
     ),
     PoolDrug(
-        "travoprost", "ophthalmic", brand="travatan", strengths=("0.004%",), frequencies=("QHS",)
+        "travoprost",
+        "ophthalmic",
+        brand="travatan",
+        doses=_drop("0.004%"),
+        frequencies=("QHS",),
+        drug_class="ophthalmic_prostaglandin",
     ),
     PoolDrug(
         "bimatoprost",
         "ophthalmic",
         brand="lumigan",
-        strengths=("0.01%", "0.03%"),
+        doses=_drop("0.01%", "0.03%"),
         frequencies=("QHS",),
+        drug_class="ophthalmic_prostaglandin",
     ),
     PoolDrug(
         "prednisolone acetate",
         "ophthalmic",
         brand="pred forte",
-        strengths=("1%",),
+        doses=_drop("1%"),
         frequencies=("QID",),
     ),
-    PoolDrug("mupirocin", "topical", brand="bactroban", strengths=("2%",), frequencies=("TID",)),
-    PoolDrug("clotrimazole", "topical", brand="lotrimin", strengths=("1%",), frequencies=("BID",)),
     PoolDrug(
-        "hydrocortisone", "topical", brand="cortaid", strengths=("1%", "2.5%"), frequencies=("BID",)
+        "mupirocin",
+        "topical",
+        brand="bactroban",
+        doses=(Dose("apply a thin layer", "apply", 1, "2%"),),
+        frequencies=("TID",),
     ),
-    PoolDrug("diclofenac", "topical", brand="voltaren", strengths=("1%",), frequencies=("QID",)),
+    PoolDrug(
+        "clotrimazole",
+        "topical",
+        brand="lotrimin",
+        doses=(Dose("apply a thin layer", "apply", 1, "1%"),),
+        frequencies=("BID",),
+    ),
+    PoolDrug(
+        "hydrocortisone",
+        "topical",
+        brand="cortaid",
+        doses=(
+            Dose("apply a thin layer", "apply", 1, "1%"),
+            Dose("apply a thin layer", "apply", 1, "2.5%"),
+        ),
+        frequencies=("BID",),
+    ),
+    PoolDrug(
+        "diclofenac",
+        "topical",
+        brand="voltaren",
+        doses=(Dose("apply as directed", "apply", 1, "1%"),),
+        frequencies=("QID",),
+    ),
     PoolDrug(
         "triamcinolone",
         "topical",
         brand="kenalog",
-        strengths=("0.1%", "0.5%"),
+        doses=(
+            Dose("apply a thin layer", "apply", 1, "0.1%"),
+            Dose("apply a thin layer", "apply", 1, "0.5%"),
+        ),
         frequencies=("BID",),
     ),
     PoolDrug(
         "albuterol",
         "inhaled",
         brand="ventolin",
+        doses=(Dose("2 puffs", "puff", 2, None),),
         frequencies=("QID",),
         prn_frequencies=("PRN", "q4h PRN"),
     ),
@@ -674,25 +1375,54 @@ BRAND_POOL: tuple[PoolDrug, ...] = (
         "ipratropium",
         "inhaled",
         brand="atrovent",
+        doses=(Dose("2 puffs", "puff", 2, None),),
         frequencies=("QID",),
-        prn_frequencies=("PRN", "q6h PRN"),
     ),
-    PoolDrug("fluticasone", "inhaled", brand="flovent", frequencies=("BID",)),
-    PoolDrug("budesonide", "inhaled", brand="pulmicort", frequencies=("BID",)),
-    PoolDrug("tiotropium", "inhaled", brand="spiriva", frequencies=("daily",)),
-    PoolDrug("salmeterol", "inhaled", brand="serevent", frequencies=("BID",)),
+    PoolDrug(
+        "fluticasone",
+        "inhaled",
+        brand="flovent",
+        doses=(Dose("1 puff", "puff", 1, None),),
+        frequencies=("BID",),
+        drug_class="inhaled_corticosteroid",
+    ),
+    PoolDrug(
+        "budesonide",
+        "inhaled",
+        brand="pulmicort",
+        doses=(Dose("1 puff", "puff", 1, None),),
+        frequencies=("BID",),
+        drug_class="inhaled_corticosteroid",
+    ),
+    PoolDrug(
+        "tiotropium",
+        "inhaled",
+        brand="spiriva",
+        doses=(Dose("1 puff", "puff", 1, None),),
+        frequencies=("daily",),
+    ),
+    PoolDrug(
+        "salmeterol",
+        "inhaled",
+        brand="serevent",
+        doses=(Dose("1 puff", "puff", 1, None),),
+        frequencies=("BID",),
+    ),
     PoolDrug(
         "enoxaparin",
         "subcut",
         brand="lovenox",
-        strengths=("30 mg", "40 mg"),
+        doses=(
+            Dose("1 injection", "injection", 1, "30 mg"),
+            Dose("1 injection", "injection", 1, "40 mg"),
+        ),
         frequencies=("daily", "BID"),
     ),
     PoolDrug(
         "epinephrine",
         "subcut",
         brand="epipen",
-        strengths=("0.3 mg",),
+        doses=(Dose("1 injection", "injection", 1, "0.3 mg"),),
         prn_frequencies=("PRN", "as needed for allergic reaction"),
     ),
 )

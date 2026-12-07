@@ -135,12 +135,30 @@ datasets.
   from general prescribing convention, not derived from `extract_rules.py`'s regexes.
 - **License**: not applicable -- generated content, no upstream source.
 - **Pinned revision**: not an upstream revision; reproducibility comes from the
-  committed generator code plus `params.yaml` → `synthetic.seed` (`42`) and
-  `synthetic.n_train_documents`/`n_test_documents`/`invariance.*`. `manifest.json`
-  records a `pool_sha256` of the drug pool and category profiles that produced a run.
+  committed generator code plus `params.yaml` → `synthetic.seed` (`42`),
+  `synthetic.n_train_documents`/`n_test_documents`/`invariance.*`, and
+  `synthetic.list_family_medication_count` (`min`/`max`). `manifest.json` records a
+  `pool_sha256` of the drug pool and category profiles that produced a run.
 - **Size**: 200 train documents, 120 test documents, 120 invariance-set documents (20
   base documents x 3 ages x 2 sexes) at the committed defaults
-  (`reports/data_report.json` → `synthetic`).
+  (`reports/data_report.json` → `synthetic`). Document length ranges 73-750 characters
+  and 2-19 medications overall, by design: "list-style" families
+  (`discharge_numbered_list`, `continue_stop_sections`'s CONTINUE section,
+  `discharge_table`, `allergy_and_home_meds`'s home-meds section) draw their count
+  from `synthetic.list_family_medication_count` (committed range 2-15, matching real
+  discharge medication lists, which commonly run 10-20 items), while
+  narrative/SOAP-style families (`narrative_plan`, `soap_plan`, `ophthalmic_regimen`,
+  `steroid_taper`) stay at their own small, fixed sizes (3-5 medications) regardless
+  of that range, since a narrative or SOAP Plan paragraph names a handful of
+  medications by design. Strength, dosage form, and unit count are authored together
+  per drug (`synthetic_templates.Dose`), never combined independently, so a document
+  never states an impossible regimen (e.g. a drug in the wrong form, or a total dose
+  above its usual single-dose range); drugs that would read as a redundant
+  prescription together (two antibiotics, two antipsychotics, ...) share a
+  `drug_class` and never both appear in one document. A document never repeats the
+  same drug (brand and generic forms of one ingredient count as the same drug, as
+  does the same generic under a different route) except a taper's own steps, which
+  deliberately repeat one drug across a schedule.
 - **Format**: one JSON document per line (`data/synthetic/documents_train.jsonl`,
   `documents_test.jsonl`, `invariance.jsonl`), each with `text`, a `medications` list
   (the `Medication` schema plus exact per-mention `start`/`end` offsets, a per-field
@@ -162,6 +180,12 @@ datasets.
   entirely from the committed vocabulary in `synthetic_templates.py`. The generator
   never logs document text, only counts.
 - **Known issues**:
+  - **Regimens are plausible but not clinically reviewed.** Strengths, dosage
+    forms/counts, frequencies, and daily-dose ceilings are authored from general
+    prescribing knowledge and checked against each other by the tests described
+    above (own-strength ceiling, own-frequency pairing, daily-max), but no
+    pharmacist or clinician has reviewed the pool; treat it as internally
+    consistent synthetic data, not verified prescribing guidance.
   - **Not representative of real discharge documents.** Template documents have no
     OCR noise, no within-document abbreviation inconsistency, and no transcription
     errors; scores on this set may over- or under-estimate real extractor
