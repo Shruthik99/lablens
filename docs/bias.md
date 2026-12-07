@@ -87,14 +87,21 @@ this corpus) with smaller gains elsewhere. `missing`
 `make bias-representation` -> `reports/bias/representation.json`. Sample of 500 vs the
 eligible pool, using total variation distance (0 = identical to the pool, 1 = disjoint).
 
-| Dimension | TVD, random sampling |
-|---|---|
-| age_group | 0.0341 |
-| sex | 0.0200 |
-| age_group x sex | 0.0622 |
+| Dimension | TVD, random (Phase 2) | TVD, proportional over the deduplicated pool (committed) |
+|---|---|---|
+| age_group | 0.0341 | 0.0021 |
+| sex | 0.0200 | 0.0015 |
+| age_group x sex | 0.0622 | 0.0054 |
 
-A plain random sample of 500 is already close to the pool. The skew that exists is small, and
-nothing here suggests a group is badly under-represented.
+A plain random sample of 500 was already close to the pool; the skew that existed was small,
+and nothing here suggested a group was badly under-represented. The committed sample is now
+proportional over a deduplicated pool, which closes most of what little gap there was. The two
+columns differ by both the strategy *and* the pool, so see "Mitigation" below for the
+strategy-only comparison.
+
+Pool composition after deduplication (eligible = 24,331): 0-17 3,526 | 18-44 8,444 |
+45-64 7,093 | 65-79 3,999 | 80+ 912 | unknown 357; female 11,359 | male 12,447 | other 64 |
+unknown 461.
 
 ### Weak-label attrition is mildly uneven
 
@@ -114,16 +121,45 @@ whose sex is missing drop hardest. This is reported as *selection*, not eligibil
 excluded from the pool denominator so it stays visible instead of being absorbed. The "other"
 row is 5 notes and means nothing on its own.
 
+## Pool deduplication (Phase 3 rebuild, 2026-12-07)
+
+The note pool carries a large amount of duplicate content. `lablens.note_dedup` groups notes
+by the SHA-256 of their normalized text and keeps the first occurrence in the dataset's
+original, unshuffled order:
+
+| | notes |
+|---|---|
+| before | 30,000 |
+| unique | 24,348 |
+| **dropped as duplicates** | **5,652 (18.8%)** |
+| largest duplicate group | 5 |
+| eligible after held-out exclusion | 24,331 |
+
+Normalization is casefold and whitespace-collapse only (it reuses `grounding.normalize`).
+Punctuation is deliberately **not** stripped: "2.5 mg" and "25 mg" differ by a period alone,
+and merging them would drop a real prescription as a duplicate.
+
+Two details worth keeping straight:
+
+- The representative is chosen in **unshuffled** order, before `.shuffle(seed=...)`, exactly as
+  `splits.resolve_held_out_ids` resolves held-out ids. `bias_demographics.scan_pool` reads the
+  pool unshuffled and `prepare_t5_data` reads it shuffled; a "first one wins while iterating"
+  rule would pick a different representative in each, and the sampled pool would stop matching
+  the pool this document describes.
+- Deduplication runs across the **whole** dataset, held-out notes included, so a trainable note
+  whose text duplicates a reserved evaluation note is dropped rather than kept. 8 of the 25
+  reserved notes were themselves later duplicates of earlier ones.
+
 ## Mitigation: stratified sampling
 
 `prepare_t5_data` takes `--sampling-strategy {random,proportional,balanced}`, set from
-`params.yaml` (`bias.sampling.strategy`). **Default is `random`** — the original behaviour,
-verified byte-identical (`data/t5/train.jsonl` and `val.jsonl` hash the same before and after
-this change). Changing the strategy changes DVC-tracked training data, so it is a deliberate,
-reviewed decision.
+`params.yaml` (`bias.sampling.strategy`). It was `random` through Phase 2 and is
+**`proportional` as of the Phase 3 rebuild**. Changing the strategy changes DVC-tracked
+training data, so it is a deliberate, reviewed decision.
 
 `make bias-mitigation` builds a proportional sample into `data/t5-stratified` (never
-overwriting `data/t5`) and writes `reports/bias/mitigation.json`:
+overwriting `data/t5`) and writes `reports/bias/mitigation.json`. Measured on the Phase 2 pool,
+where sampling strategy was the only thing that changed:
 
 | Dimension | random | proportional | change |
 |---|---|---|---|
@@ -131,14 +167,20 @@ overwriting `data/t5`) and writes `reports/bias/mitigation.json`:
 | sex | 0.0200 | 0.0025 | -0.0175 |
 | age_group x sex | 0.0622 | 0.0051 | -0.0570 |
 
-Representation improves roughly 20x, and the label distribution barely moves (mean medications
-per example 1.896 -> 1.890; 948 -> 945 total). So stratification is close to free here — but
-it is fixing a small problem, and should be read as *guaranteeing* representation rather than
-repairing a serious skew.
+The committed Phase 3 sample (`reports/bias/representation.json`, proportional over the
+**deduplicated** pool) lands in the same place: age_group 0.0021, sex 0.0015, age_group x sex
+0.0054. Read that against the 0.0341 / 0.0200 / 0.0622 random baseline only loosely — the pool
+changed underneath it at the same time, so the Phase 3 figures are not a clean
+strategy-only comparison the way the table above is.
+
+Representation improves roughly 20x, and the label distribution barely moves. So stratification
+is close to free here — but it is fixing a small problem, and should be read as *guaranteeing*
+representation rather than repairing a serious skew.
 
 **No fairness claim is made.** The evaluation sets have no demographics, so nothing in this
 project can show that a better-balanced training sample produces better outcomes for any
-group. Flan-T5 was not retrained; this changes the data recipe only.
+group. This changes the data recipe only; whether it changes model behaviour is a separate
+question the V2/V3 runs do not isolate.
 
 ## Subgroup robustness (evaluation sets)
 

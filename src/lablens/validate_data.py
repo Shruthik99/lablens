@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from lablens.note_dedup import content_key
 from lablens.t5_format import parse_medications
 
 REQUIRED_ADE_SENTENCE_FIELDS = ("id", "text", "drugs", "dosages")
@@ -59,6 +60,92 @@ def validate_t5_file(path: Path) -> list[str]:
                 violations.append(f"{path}:{line_no}: 'target' does not parse: {target!r}")
 
     return violations
+
+
+def validate_t5_split_disjoint(train_path: Path, val_path: Path) -> list[str]:
+    """No training example's input may also appear in validation, or vice versa.
+
+    Exact text identity, not the near-duplicate containment check ade_shingle_check.py runs:
+    this is the cheap, unambiguous failure -- the same note landing in both splits, which
+    would make the validation loss partly a training loss. Violations name line numbers and
+    a content hash only, never the example text.
+    """
+    if not train_path.exists() or not val_path.exists():
+        return []  # the missing-file violation is already reported by validate_t5_file
+
+    def _inputs(path: Path) -> dict[str, int]:
+        found: dict[str, int] = {}
+        with open(path, encoding="utf-8") as f:
+            for line_no, line in enumerate(f, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # already reported by validate_t5_file
+                value = record.get("input")
+                if isinstance(value, str) and value.strip():
+                    found.setdefault(content_key(value), line_no)
+        return found
+
+    train_inputs = _inputs(train_path)
+    val_inputs = _inputs(val_path)
+    return [
+        f"{val_path}:{val_line}: input also present in {train_path}:{train_inputs[key]} "
+        f"(content {key[:12]}); train and val must be disjoint"
+        for key, val_line in sorted(val_inputs.items(), key=lambda kv: kv[1])
+        if key in train_inputs
+    ]
+
+
+def validate_mixed_is_superset_of_real(real_train: Path, mixed_train: Path) -> list[str]:
+    """Every real training example must survive unchanged into the mixed training file.
+
+    This is the premise of the whole V2/V3 ablation: V3 trains on V2's data PLUS synthetic
+    documents, so if a real example is missing, reworded or truncated differently, the two
+    runs differ by more than the mix and no comparison between them means what it claims.
+    Checked by content hash, so nothing here holds or reports example text.
+
+    Deliberately one-directional: the mixed file is expected to hold examples the real one
+    does not. That is the point of it.
+    """
+    if not real_train.exists() or not mixed_train.exists():
+        return []  # a missing file is already reported by validate_t5_file
+
+    def _keys(path: Path) -> set[str]:
+        return {
+            content_key(record["input"] + "\x00" + record["target"])
+            for record in _iter_json_lines(path)
+            if isinstance(record.get("input"), str) and isinstance(record.get("target"), str)
+        }
+
+    real_keys = _keys(real_train)
+    missing = real_keys - _keys(mixed_train)
+    if not missing:
+        return []
+    return [
+        (
+            f"{mixed_train}: {len(missing)} of the {len(real_keys)} examples in "
+            f"{real_train} are absent or altered (first missing content "
+            f"{min(missing)[:12]}); the mixed set must be the real set plus synthetic "
+            "examples, never a modification of it"
+        )
+    ]
+
+
+def _iter_json_lines(path: Path):
+    """Parseable JSON objects from a JSONL file; unparseable lines are skipped here and
+    reported by validate_t5_file instead."""
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict):
+                yield record
 
 
 def validate_ade_sentences(path: Path) -> list[str]:
@@ -347,6 +434,12 @@ def validate_synthetic_manifest(path: Path) -> list[str]:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Validate generated ADE and T5 data.")
     parser.add_argument("--t5-dir", type=Path, default=Path("data/t5"))
+    parser.add_argument(
+        "--mixed-t5-dir",
+        type=Path,
+        default=Path("data/t5-mixed"),
+        help="The V3 real+synthetic training mix (lablens.t5_mix).",
+    )
     parser.add_argument("--ade-dir", type=Path, default=Path("data/ade"))
     parser.add_argument("--glaucoma-dir", type=Path, default=Path("data/glaucoma"))
     parser.add_argument("--synthetic-dir", type=Path, default=Path("data/synthetic"))
@@ -354,8 +447,13 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     violations: list[str] = []
-    violations += validate_t5_file(args.t5_dir / "train.jsonl")
-    violations += validate_t5_file(args.t5_dir / "val.jsonl")
+    for t5_dir in (args.t5_dir, args.mixed_t5_dir):
+        violations += validate_t5_file(t5_dir / "train.jsonl")
+        violations += validate_t5_file(t5_dir / "val.jsonl")
+        violations += validate_t5_split_disjoint(t5_dir / "train.jsonl", t5_dir / "val.jsonl")
+    violations += validate_mixed_is_superset_of_real(
+        args.t5_dir / "train.jsonl", args.mixed_t5_dir / "train.jsonl"
+    )
     violations += validate_ade_sentences(args.ade_dir / "sentences.jsonl")
     violations += validate_ade_split(args.ade_dir / "split.json")
     violations += validate_glaucoma_sentences(args.glaucoma_dir / "sentences_original.jsonl")
@@ -363,6 +461,7 @@ def main(argv: list[str] | None = None) -> None:
     violations += validate_synthetic_documents(args.synthetic_dir / "documents_train.jsonl")
     violations += validate_synthetic_documents(args.synthetic_dir / "documents_test.jsonl")
     violations += validate_synthetic_documents(args.synthetic_dir / "invariance.jsonl")
+    violations += validate_synthetic_documents(args.synthetic_dir / "documents_abbrev.jsonl")
     violations += validate_synthetic_manifest(args.synthetic_dir / "manifest.json")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -370,8 +469,8 @@ def main(argv: list[str] | None = None) -> None:
         json.dump({"ok": not violations, "violations": violations}, f, indent=2)
 
     print(
-        f"Checked {args.t5_dir}, {args.ade_dir}, {args.glaucoma_dir}, and "
-        f"{args.synthetic_dir}: {len(violations)} violation(s)"
+        f"Checked {args.t5_dir}, {args.mixed_t5_dir}, {args.ade_dir}, {args.glaucoma_dir}, "
+        f"and {args.synthetic_dir}: {len(violations)} violation(s)"
     )
     for violation in violations:
         print(f"  {violation}")

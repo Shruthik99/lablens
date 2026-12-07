@@ -29,7 +29,12 @@ airflow-up`/`make airflow-down` runs the scheduled pipeline (`airflow/`, see bel
 
 ## Running the pipeline
 `make pipeline` (`dvc repro`) runs the DVC-tracked stages locally: `ade_data`, `prepare_t5`,
-`glaucoma_data` → `validate` → `data_quality` → `data_report`.
+`glaucoma_data`, `synthetic_data` → `mix_t5` → `validate` → `data_quality` → `data_report`.
+
+`prepare_t5` builds the real training data (`data/t5`): the note pool is content-deduplicated
+(`lablens.note_dedup`) and then sampled proportionally by age group and sex. `mix_t5` builds the
+V3 ablation's training set (`data/t5-mixed`) by adding one synthetic example per four real ones;
+`reports/t5_mix_report.json` records the counts, token totals and optimizer-step confound.
 
 In Docker, a weekly Airflow 3 DAG (`lablens_data_pipeline`) runs the same stages, then `dvc push`.
 Copy `airflow/.env.example` to `airflow/.env`, fill in an admin username/password and the two
@@ -57,10 +62,11 @@ Gantt chart.
 - `src/lablens/extract_rules.py`, `extract_llm.py`, `extract_t5.py`, `grounding.py`, `rxnorm.py` —
   the three extractors (rules, local LLM, fine-tuned Flan-T5) and the RxNorm lexicon they match
   against.
-- `src/lablens/ade_data.py`, `glaucoma_data.py`, `prepare_t5_data.py`, `splits.py`, `schema.py`,
-  `t5_format.py`, `validate_data.py`, `data_quality.py`, `data_report.py` — dataset ingestion,
-  splitting, schema validation and the DVC pipeline's `validate`/`data_quality`/`data_report`
-  stages.
+- `src/lablens/ade_data.py`, `glaucoma_data.py`, `prepare_t5_data.py`, `splits.py`,
+  `note_dedup.py`, `t5_mix.py`, `schema.py`, `t5_format.py`, `validate_data.py`,
+  `data_quality.py`, `data_report.py` — dataset ingestion, pool deduplication, splitting, the
+  real+synthetic training mix, schema validation and the DVC pipeline's
+  `validate`/`data_quality`/`data_report` stages.
 - `src/lablens/train_t5.py` — Flan-T5 fine-tuning.
 - `src/lablens/evaluate.py`, `ade_eval.py`, `ade_compare_runs.py`, `ade_dose_eval.py`,
   `ade_dose_false_positives.py`, `ade_false_positives.py`, `ade_shingle_check.py`,
@@ -105,4 +111,12 @@ Numbers below are read from `reports/*.json` and `docs/bias.md`, not estimated.
   best-effort coverage estimate, never a ground-truth assignment.
 - ADE Corpus v2 labels are relation-limited (drug-ADE, drug-dosage configs only), so ADE scores
   measure relation-scoped accuracy, not exhaustive per-sentence drug detection.
+- `ade_data`'s leakage check describes a note sample that is no longer exactly the Flan-T5
+  training sample. It rebuilds the sample independently (first `--n` of the shuffled stream),
+  so it misses the pool deduplication and proportional sampling `prepare_t5` now applies.
+  Deliberately not fixed: correcting it changes which sentences are excluded, and `assign_ids`
+  numbers sentences by sorted text *after* that exclusion, so every ADE sentence id — and with
+  it the dev/test split and every cached evaluation run record — would move. Overlap against
+  the real training files is verified separately with `make ade-shingle-check`
+  ([docs/pipeline.md](docs/pipeline.md)).
 - Gold labeling on the held-out notes is not yet done.

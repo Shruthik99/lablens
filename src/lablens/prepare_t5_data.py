@@ -7,6 +7,12 @@ HELD_OUT_NOTE_INDEXES are skipped, since they're reserved for evaluation -- enfo
 lablens.splits.resolve_held_out_ids, which resolves those row positions to this dataset's
 string `idx` ids before the stream is shuffled (see that function's docstring for why).
 
+Notes whose text duplicates an earlier note's are skipped too (lablens.note_dedup,
+--deduplicate-pool, on by default): a note repeated N times in the source otherwise gets N
+chances to be sampled. Duplicate ids are likewise resolved before the shuffle, so the
+representative kept here is the same one lablens.bias_demographics.scan_pool keeps when it
+describes the pool.
+
 The weak label combines two sources over the same truncated note text: GPT-4's
 "treatments" (source A, mapped/grounded below) and lablens.extract_rules.extract in its
 default lexicon mode (source B). See merge_medications for how they're combined.
@@ -28,6 +34,7 @@ from typing import Any
 
 from lablens import extract_rules
 from lablens.grounding import GroundingStats, ground_value, is_drug_grounded, normalize
+from lablens.note_dedup import resolve_duplicate_ids
 from lablens.schema import Medication
 from lablens.splits import resolve_held_out_ids
 from lablens.t5_format import linearize_medications, parse_medications
@@ -179,6 +186,7 @@ class SelectionStats:
     selected: list[dict[str, Any]] = field(default_factory=list)
     dropped_no_medications: dict[str, int] = field(default_factory=dict)
     skipped_quota_full: int = 0
+    skipped_duplicate: int = 0
 
     def record_drop(self, stratum: str) -> None:
         self.dropped_no_medications[stratum] = self.dropped_no_medications.get(stratum, 0) + 1
@@ -396,8 +404,10 @@ def _iter_examples(
     notes_revision: str | None = None,
     quotas: dict[str, int] | None = None,
     selection: SelectionStats | None = None,
+    deduplicate: bool = True,
 ) -> list[dict[str, str]]:
-    """Load the dataset, skip held-out notes, truncate, ground/merge, and collect n examples.
+    """Load the dataset, skip held-out and duplicate notes, truncate, ground/merge, and
+    collect n examples.
 
     With `quotas` (built by allocate_quotas from a pool scan) the shuffled stream is filtered
     to per-stratum targets: a note whose stratum is already full is skipped *before* the
@@ -422,7 +432,11 @@ def _iter_examples(
 
     tokenizer = AutoTokenizer.from_pretrained(_FLAN_T5_TOKENIZER)
     dataset = load_dataset(NOTES_DATASET, split="train", revision=notes_revision)
+    # Both id sets are resolved against the dataset's original, unshuffled load order and
+    # filtered on afterwards -- see resolve_held_out_ids / resolve_duplicate_ids for why
+    # neither can be decided while iterating a shuffled stream.
     held_out_ids = resolve_held_out_ids(dataset)
+    duplicate_ids = resolve_duplicate_ids(dataset) if deduplicate else frozenset()
     dataset = dataset.shuffle(seed=seed)
 
     remaining = dict(quotas) if quotas else None
@@ -468,6 +482,10 @@ def _iter_examples(
 
     for row in dataset:
         if row["idx"] in held_out_ids:
+            continue
+        if row["idx"] in duplicate_ids:
+            if selection is not None:
+                selection.skipped_duplicate += 1
             continue
 
         raw = parse_demographics(row["summary"])
@@ -550,6 +568,7 @@ def write_sample_manifest(
     strategy: str,
     seed: int,
     n_requested: int,
+    deduplicated: bool = True,
 ) -> None:
     """Record which notes were selected and with what coarse demographics.
 
@@ -561,8 +580,10 @@ def write_sample_manifest(
         "strategy": strategy,
         "seed": seed,
         "n_requested": n_requested,
+        "deduplicated": deduplicated,
         "visited": selection.visited,
         "skipped_quota_full": selection.skipped_quota_full,
+        "skipped_duplicate": selection.skipped_duplicate,
         "selected": selection.selected,
         "dropped_no_medications": dict(sorted(selection.dropped_no_medications.items())),
     }
@@ -608,6 +629,17 @@ def main(argv: list[str] | None = None) -> None:
             "'balanced' targets equal counts per stratum."
         ),
     )
+    parser.add_argument(
+        "--deduplicate-pool",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Drop notes whose text duplicates an earlier one before sampling (default: on; "
+            "see lablens.note_dedup). Like --sampling-strategy, this changes the "
+            "DVC-tracked train/val.jsonl, so it is a reviewed params value rather than "
+            "something that drifts."
+        ),
+    )
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     quotas = None
@@ -615,7 +647,9 @@ def main(argv: list[str] | None = None) -> None:
         from lablens.bias_demographics import scan_pool
 
         print(f"Scanning the pool for {args.sampling_strategy} sampling...")
-        pool = scan_pool(notes_revision=args.notes_revision)
+        # Same deduplication setting as the selection below, or the quotas would be
+        # allocated over a pool the sampler never sees.
+        pool = scan_pool(notes_revision=args.notes_revision, deduplicate=args.deduplicate_pool)
         quotas = allocate_quotas(pool.strata_counts, args.n, args.sampling_strategy)
         print(f"Allocated quotas across {len(quotas)} strata (target {args.n}).")
 
@@ -631,6 +665,7 @@ def main(argv: list[str] | None = None) -> None:
         notes_revision=args.notes_revision,
         quotas=quotas,
         selection=selection,
+        deduplicate=args.deduplicate_pool,
     )
     _report(examples, stats, merge_stats)
 
@@ -647,6 +682,7 @@ def main(argv: list[str] | None = None) -> None:
         strategy=args.sampling_strategy,
         seed=args.seed,
         n_requested=args.n,
+        deduplicated=args.deduplicate_pool,
     )
     print(f"Wrote {len(train_examples)} train / {len(val_examples)} val examples to {out_dir}")
 

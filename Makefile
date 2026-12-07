@@ -1,4 +1,4 @@
-.PHONY: setup lint test build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dev-eval ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap synthetic-abbrev-check
+.PHONY: setup lint test mix-t5 build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dev-eval ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap synthetic-abbrev-check
 
 setup:
 	python -m pip install --upgrade pip
@@ -130,6 +130,11 @@ logs:
 pipeline:
 	dvc repro
 
+# Builds the V3 training mix (data/t5-mixed) from the cleaned real data and a small
+# synthetic share. Part of `dvc repro`; this target is for rebuilding it alone.
+mix-t5:
+	dvc repro mix_t5
+
 data-push:
 	dvc push
 
@@ -209,8 +214,10 @@ synthetic-pool-overlap:
 # Counts only, never document text: new drug matches the rules extractor's curated
 # abbreviation table produces on the synthetic train corpus, as a false-positive check on
 # discharge-style text (data/synthetic/documents_train.jsonl, not real patient data).
+# DATA_FILE selects which corpus to check; documents_abbrev.jsonl is the one built to
+# exercise abbreviated drug names specifically.
 synthetic-abbrev-check:
-	python -m lablens.synthetic_abbreviation_check
+	python -m lablens.synthetic_abbreviation_check $(if $(DATA_FILE),--data-file $(DATA_FILE),)
 
 data-quality:
 	python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade \

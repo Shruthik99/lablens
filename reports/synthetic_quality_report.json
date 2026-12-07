@@ -25,12 +25,22 @@
     "documents": 120,
     "groups": 20
   },
+  "abbrev": {
+    "documents": 50,
+    "total_medications": 204,
+    "total_non_prescriptions": 227,
+    "by_family": {
+      "abbreviation_discharge_list": 50
+    }
+  },
   "limitations": [
     "Template-generated documents, not real discharge paperwork: no OCR noise, no within-document abbreviation inconsistency, no transcription errors.",
     "Synthetic documents are not representative of real documents; scores on this set may over- or under-estimate real extractor performance, in either direction.",
     "The train/test split is over document layout only -- every notation axis (synthetic_templates.NOTATION_AXES) appears in both splits by construction, so a held-out-set score gap reflects unseen layout, not unseen notation.",
     "Demographic invariance (invariance.jsonl) is defined over medication field tuples, not raw character offsets, which necessarily shift with document length across variants.",
     "Invariance ages are adult-only: paediatric dosing is weight-based, so an identical-output expectation into childhood would encode a clinical error, not a fairness property.",
+    "The abbreviation corpus (documents_abbrev.jsonl) sits outside the layout train/test split and carries all of synthetic_templates.ABBREVIATION_AXES in every document by construction. It is a probe for abbreviated drug names, not a representative sample of anything.",
+    "Synthetic documents may be used to TRAIN only in the V3 ablation (data/t5-mixed), and are never part of the frozen ADE/glaucoma evaluations. A model trained on this generator's output cannot be scored against this generator's output as evidence of generalization -- synthetic scores for such a model are reported, never used for model selection.",
     "No document text appears anywhere in this report -- counts only."
   ]
 }

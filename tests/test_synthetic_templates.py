@@ -1,13 +1,19 @@
 import csv
 from importlib import resources
 
+from lablens.synthetic_data import resolve_abbreviation
 from lablens.synthetic_templates import (
+    ABBREVIATION_AXES,
+    ABBREVIATION_FAMILY,
+    ABBREVIATION_POOL,
     ALL_DRUGS,
     BRAND_POOL,
     CATEGORY_PROFILES,
     FAMILY_NOTATION_AXES,
     GENERIC_POOL,
     NOTATION_AXES,
+    ROUTE_ONLY_ABBREVIATION,
+    ROUTE_ONLY_ABBREVIATION_CATEGORY,
     TAPER_SCHEDULES,
     TAPERABLE_GENERICS,
     TEMPLATE_FAMILIES,
@@ -296,3 +302,67 @@ def test_declared_axes_union_to_every_axis_on_both_sides_of_the_split():
     test_axes = set().union(*(FAMILY_NOTATION_AXES[f] for f in TEST_FAMILIES))
     assert train_axes == set(NOTATION_AXES)
     assert test_axes == set(NOTATION_AXES)
+
+
+# --- drug-name abbreviations ---
+
+
+def test_every_abbreviation_expands_to_a_real_pool_drug():
+    """A drug removed from GENERIC_POOL must fail here, not silently empty the corpus."""
+    for abbreviation in ABBREVIATION_POOL:
+        assert resolve_abbreviation(abbreviation).generic == abbreviation.generic
+
+
+def test_abbreviation_surfaces_are_unique():
+    surfaces = [a.surface for a in ABBREVIATION_POOL]
+    assert len(surfaces) == len(set(surfaces))
+
+
+def test_ambiguous_abbreviations_declare_a_non_drug_sense_and_others_do_not():
+    for abbreviation in ABBREVIATION_POOL:
+        assert abbreviation.ambiguous == bool(abbreviation.non_drug_senses), abbreviation.surface
+
+
+def test_every_non_drug_sense_contains_its_own_surface_form():
+    """A sense phrase that doesn't actually contain the abbreviation would make the
+    negative label meaningless -- the collision is the whole point.
+
+    Case-insensitive on purpose: notes write "Hct 32%" as readily as "HCT", and
+    extract_rules normalizes case before matching, so a lowercase-written sense is just as
+    live a false-positive opportunity as an upper-case one."""
+    for abbreviation in ABBREVIATION_POOL:
+        for sense in abbreviation.non_drug_senses:
+            assert abbreviation.surface.lower() in sense.lower(), (abbreviation.surface, sense)
+
+
+def test_no_abbreviation_expands_to_a_generic_another_abbreviation_also_claims():
+    """Two surfaces meaning the same drug is fine (HCTZ/HCT). A surface whose expansion is
+    contested -- DPH as diphenhydramine or phenytoin, LEV as any of three pool drugs -- is
+    not representable here and must stay out of the pool; see the comment above
+    ABBREVIATION_POOL."""
+    assert {"DPH", "LEV"}.isdisjoint({a.surface for a in ABBREVIATION_POOL})
+
+
+def test_an_abbreviation_resolving_to_a_duplicated_generic_takes_the_oral_form():
+    """Two generics appear twice in GENERIC_POOL under different categories;
+    resolve_abbreviation takes the first, which must be the oral one an abbreviated
+    discharge-list prescription means."""
+    cipro = next(a for a in ABBREVIATION_POOL if a.generic == "ciprofloxacin")
+    assert resolve_abbreviation(cipro).category == "oral"
+
+
+def test_abbreviation_axes_are_kept_out_of_the_layout_split_invariant():
+    """NOTATION_AXES carries the "appears in BOTH layout splits" guarantee. The
+    abbreviation corpus sits outside that split, so folding its axes in would make the
+    two coverage tests above unsatisfiable -- and quietly weakening those tests to
+    accommodate it is exactly the failure this guards against."""
+    assert set(ABBREVIATION_AXES).isdisjoint(NOTATION_AXES)
+    assert ABBREVIATION_FAMILY not in TEMPLATE_FAMILIES
+
+
+def test_the_route_only_abbreviation_is_a_route_and_never_a_pool_drug():
+    """INH is the inhaled route here, and isoniazid is deliberately not in the pool, so
+    no document can render INH as a drug name."""
+    assert ROUTE_ONLY_ABBREVIATION in CATEGORY_PROFILES[ROUTE_ONLY_ABBREVIATION_CATEGORY].routes
+    assert ROUTE_ONLY_ABBREVIATION not in {a.surface for a in ABBREVIATION_POOL}
+    assert "isoniazid" not in {d.generic for d in GENERIC_POOL}

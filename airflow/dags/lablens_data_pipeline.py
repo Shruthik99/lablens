@@ -87,6 +87,10 @@ with DAG(
         task_id="synthetic_data",
         bash_command=f"cd {REPO_DIR} && dvc repro {_dvc_repro_flags} synthetic_data",
     )
+    mix_t5 = BashOperator(
+        task_id="mix_t5",
+        bash_command=f"cd {REPO_DIR} && dvc repro {_dvc_repro_flags} mix_t5",
+    )
     validate = BashOperator(
         task_id="validate",
         bash_command=f"cd {REPO_DIR} && dvc repro {_dvc_repro_flags} validate",
@@ -110,11 +114,8 @@ with DAG(
         bash_command=f"cd {REPO_DIR} && dvc push -r containerremote",
     )
 
-    (
-        [ade_data, prepare_t5, glaucoma_data, synthetic_data]
-        >> validate
-        >> data_quality
-        >> data_report
-        >> log_data_report
-        >> dvc_push
-    )
+    # mix_t5 reads prepare_t5's and synthetic_data's outputs, so unlike the other four it
+    # cannot run in the first wave -- it sits between them and validate.
+    ([ade_data, glaucoma_data] >> validate)
+    [prepare_t5, synthetic_data] >> mix_t5 >> validate
+    (validate >> data_quality >> data_report >> log_data_report >> dvc_push)

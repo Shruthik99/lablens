@@ -35,6 +35,7 @@ def test_dag_has_expected_task_ids():
         "prepare_t5",
         "glaucoma_data",
         "synthetic_data",
+        "mix_t5",
         "validate",
         "data_quality",
         "data_report",
@@ -47,18 +48,21 @@ def test_dag_task_dependencies():
     dag = _load_dag_module().dag
     assert dag.get_task("validate").upstream_task_ids == {
         "ade_data",
-        "prepare_t5",
         "glaucoma_data",
-        "synthetic_data",
+        "mix_t5",
     }
+    # mix_t5 consumes prepare_t5's and synthetic_data's outputs, so those two reach
+    # validate through it rather than directly.
+    assert dag.get_task("mix_t5").upstream_task_ids == {"prepare_t5", "synthetic_data"}
     assert dag.get_task("data_quality").upstream_task_ids == {"validate"}
     assert dag.get_task("data_report").upstream_task_ids == {"data_quality"}
     assert dag.get_task("log_data_report").upstream_task_ids == {"data_report"}
     assert dag.get_task("dvc_push").upstream_task_ids == {"log_data_report"}
     assert dag.get_task("ade_data").downstream_task_ids == {"validate"}
-    assert dag.get_task("prepare_t5").downstream_task_ids == {"validate"}
+    assert dag.get_task("prepare_t5").downstream_task_ids == {"mix_t5"}
     assert dag.get_task("glaucoma_data").downstream_task_ids == {"validate"}
-    assert dag.get_task("synthetic_data").downstream_task_ids == {"validate"}
+    assert dag.get_task("synthetic_data").downstream_task_ids == {"mix_t5"}
+    assert dag.get_task("mix_t5").downstream_task_ids == {"validate"}
     assert dag.get_task("validate").downstream_task_ids == {"data_quality"}
     assert dag.get_task("data_quality").downstream_task_ids == {"data_report"}
 
@@ -80,6 +84,7 @@ _DVC_REPRO_TASK_IDS = (
     "prepare_t5",
     "glaucoma_data",
     "synthetic_data",
+    "mix_t5",
     "validate",
     "data_quality",
     "data_report",

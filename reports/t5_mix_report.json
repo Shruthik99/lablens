@@ -1,0 +1,52 @@
+{
+  "ratio": {
+    "requested_synthetic_to_real": 0.25,
+    "actual_synthetic_to_real": 0.2511111111111111
+  },
+  "by_source": {
+    "real": {
+      "examples": 450,
+      "input_tokens": 225792,
+      "target_tokens": 11632
+    },
+    "synthetic_abbrev": {
+      "examples": 30,
+      "input_tokens": 2814,
+      "target_tokens": 2803
+    },
+    "synthetic_layout": {
+      "examples": 83,
+      "input_tokens": 6295,
+      "target_tokens": 9607
+    }
+  },
+  "totals": {
+    "train_examples": 563,
+    "real_examples": 450,
+    "synthetic_examples": 113,
+    "val_examples": 50
+  },
+  "abbreviation_corpus": {
+    "trained_on": 30,
+    "held_out": 20,
+    "note": "Positional split of documents_abbrev.jsonl. Documents beyond trained_on are never in the mix, so there is an abbreviation set the mixed model has not seen."
+  },
+  "oversized_targets": {
+    "max_target_tokens": 256,
+    "skipped": {
+      "abbrev": 0,
+      "layout": 33
+    },
+    "note": "Synthetic documents whose linearized target exceeds train_t5's --max-target are dropped rather than truncated: a truncated target is a malformed label that teaches the model to stop mid-list. Raising --max-target for V3 instead would make it differ from V2 by a training setting as well as by the data. Dropping them skews the synthetic share toward shorter medication lists -- a real cost, recorded here."
+  },
+  "training": {
+    "batch_size": 4,
+    "grad_accum": 4,
+    "epochs": 3,
+    "v2_optimizer_steps": 87,
+    "v3_optimizer_steps": 108,
+    "confound": "V2 and V3 run the same number of epochs over different-sized training sets, so V3 takes more optimizer steps. Any V3 improvement is confounded with the extra steps and must be reported as such."
+  },
+  "validation": "val.jsonl is copied byte-for-byte from the real set, so V2 and V3 are scored on identical examples. Those labels are weak (see prepare_t5_data); copying keeps them comparably weak, not good.",
+  "provenance": "Synthetic documents are template-generated, never real patient data. They train only this ablation and are never part of the frozen ADE/glaucoma evaluations (see docs/data_card.md)."
+}

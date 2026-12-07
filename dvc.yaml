@@ -33,6 +33,11 @@ stages:
       - src/lablens/bias_demographics.py
       - src/lablens/extract_rules.py
       - src/lablens/grounding.py
+      # Pool deduplication is unconditional in the pipeline (the --no-deduplicate-pool
+      # flag exists only for the by-hand before/after comparison), so it is tracked as a
+      # code dependency rather than a params toggle: changing how notes are deduplicated
+      # changes train/val.jsonl and must invalidate this stage.
+      - src/lablens/note_dedup.py
       - src/lablens/schema.py
       - src/lablens/splits.py
       - src/lablens/t5_format.py
@@ -77,6 +82,7 @@ stages:
       --seed ${synthetic.seed}
       --n-train-documents ${synthetic.n_train_documents}
       --n-test-documents ${synthetic.n_test_documents}
+      --n-abbreviation-documents ${synthetic.n_abbreviation_documents}
       --list-min-medications ${synthetic.list_family_medication_count.min}
       --list-max-medications ${synthetic.list_family_medication_count.max}
       --invariance-base-documents ${synthetic.invariance.n_base_documents}
@@ -90,6 +96,7 @@ stages:
       - synthetic.seed
       - synthetic.n_train_documents
       - synthetic.n_test_documents
+      - synthetic.n_abbreviation_documents
       - synthetic.list_family_medication_count.min
       - synthetic.list_family_medication_count.max
       - synthetic.invariance.n_base_documents
@@ -104,19 +111,49 @@ stages:
       - data/synthetic/documents_train.jsonl
       - data/synthetic/documents_test.jsonl
       - data/synthetic/invariance.jsonl
+      - data/synthetic/documents_abbrev.jsonl
       - data/synthetic/manifest.json
     metrics:
       - reports/synthetic_quality_report.json:
           cache: false
 
+  mix_t5:
+    cmd: >-
+      python -m lablens.t5_mix --real-dir data/t5 --synthetic-dir data/synthetic
+      --out data/t5-mixed
+      --synthetic-to-real ${t5_mix.synthetic_to_real}
+      --n-abbrev-train ${t5_mix.n_abbreviation_train_documents}
+      --max-input-tokens ${max_input_tokens}
+      --report reports/t5_mix_report.json
+    deps:
+      - data/t5/train.jsonl
+      - data/t5/val.jsonl
+      - data/synthetic/documents_train.jsonl
+      - data/synthetic/documents_abbrev.jsonl
+      - src/lablens/t5_mix.py
+      - src/lablens/t5_format.py
+    params:
+      - max_input_tokens
+      - t5_mix.synthetic_to_real
+      - t5_mix.n_abbreviation_train_documents
+    outs:
+      - data/t5-mixed/train.jsonl
+      - data/t5-mixed/val.jsonl
+    metrics:
+      - reports/t5_mix_report.json:
+          cache: false
+
   validate:
     cmd: >-
-      python -m lablens.validate_data --t5-dir data/t5 --ade-dir data/ade
+      python -m lablens.validate_data --t5-dir data/t5 --mixed-t5-dir data/t5-mixed
+      --ade-dir data/ade
       --glaucoma-dir data/glaucoma --synthetic-dir data/synthetic
       --out reports/validation_report.json
     deps:
       - data/t5/train.jsonl
       - data/t5/val.jsonl
+      - data/t5-mixed/train.jsonl
+      - data/t5-mixed/val.jsonl
       - data/ade/sentences.jsonl
       - data/ade/split.json
       - data/glaucoma/sentences_original.jsonl
@@ -124,7 +161,9 @@ stages:
       - data/synthetic/documents_train.jsonl
       - data/synthetic/documents_test.jsonl
       - data/synthetic/invariance.jsonl
+      - data/synthetic/documents_abbrev.jsonl
       - data/synthetic/manifest.json
+      - src/lablens/note_dedup.py
       - src/lablens/validate_data.py
       - src/lablens/t5_format.py
     outs:
@@ -191,6 +230,7 @@ stages:
       - data/synthetic/documents_train.jsonl
       - data/synthetic/documents_test.jsonl
       - data/synthetic/invariance.jsonl
+      - data/synthetic/documents_abbrev.jsonl
       - data/synthetic/manifest.json
       - reports/validation_report.json
       - reports/data_quality/data_quality_report.json
