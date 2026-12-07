@@ -204,11 +204,15 @@ data-quality:
 		--glaucoma-dir data/glaucoma --synthetic-dir data/synthetic --params-path params.yaml
 
 # Deliberately NOT part of `pipeline` (dvc repro) or the Airflow DAG -- the only
-# explicit, human-reviewed action that overwrites the committed baseline under
-# reports/data_quality/baseline/. Run it, inspect the resulting `git diff`, and commit
-# only if the new baseline is actually intended.
+# explicit, human-reviewed action that overwrites a committed baseline under
+# reports/data_quality/baseline/. Per-dataset, not all-or-nothing: pass DATASETS to
+# name which baseline(s) to rewrite (one or more of t5, ade, glaucoma, synthetic);
+# with none, the underlying command refuses rather than rewriting every baseline.
+# Run it, inspect the resulting `git diff`, and commit only if the new baseline is
+# actually intended. Usage: make data-quality-baseline DATASETS=synthetic
+#                           make data-quality-baseline DATASETS="t5 ade"
 data-quality-baseline:
 	python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade \
 		--glaucoma-dir data/glaucoma --synthetic-dir data/synthetic \
 		--stats-dir reports/data_quality/stats \
-		--baseline-dir reports/data_quality/baseline --accept-baseline
+		--baseline-dir reports/data_quality/baseline --accept-baseline $(DATASETS)

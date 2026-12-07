@@ -21,16 +21,21 @@ initialize at import time.
 
 Statistics are written to --stats-dir every run and compared against a baseline
 committed under --baseline-dir. The baseline is never written by a normal run -- only
-by `--accept-baseline`, invoked solely via `make data-quality-baseline` (see Makefile).
-A failed expectation or drift beyond params.yaml's documented tolerances fails this
-stage's exit code, which fires the existing Slack alert (lablens.alerts, wired
-generically via the DAG's default_args) the same way validate_data.py already does.
+by `--accept-baseline DATASET [DATASET ...]`, invoked solely via `make
+data-quality-baseline DATASETS=...` (see Makefile). `--accept-baseline` always takes
+explicit dataset names (from BASELINE_DATASETS) and rewrites only those files --
+bare `--accept-baseline` with no names refuses rather than silently overwriting every
+committed baseline, since a run triggered by investigating one dataset's drift should
+never also launder an unrelated one's. A failed expectation or drift beyond
+params.yaml's documented tolerances fails this stage's exit code, which fires the
+existing Slack alert (lablens.alerts, wired generically via the DAG's default_args)
+the same way validate_data.py already does.
 
 Runnable as: python -m lablens.data_quality [--t5-dir data/t5] [--ade-dir data/ade]
     [--glaucoma-dir data/glaucoma] [--synthetic-dir data/synthetic] [--params-path params.yaml]
     [--out reports/data_quality/data_quality_report.json]
     [--stats-dir reports/data_quality/stats] [--baseline-dir reports/data_quality/baseline]
-    [--accept-baseline]
+    [--accept-baseline DATASET [DATASET ...]]
 """
 
 from __future__ import annotations
@@ -66,6 +71,10 @@ logging.getLogger("great_expectations").setLevel(logging.WARNING)
 logging.getLogger("great_expectations.data_context.types.base").setLevel(logging.WARNING)
 
 RESULT_FORMAT = {"result_format": "BASIC", "partial_unexpected_count": 0}
+
+# Valid --accept-baseline dataset names, in the order their baseline files are listed
+# elsewhere in this module.
+BASELINE_DATASETS: tuple[str, ...] = ("t5", "ade", "glaucoma", "synthetic")
 
 
 def _load_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -644,10 +653,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--baseline-dir", type=Path, default=Path("reports/data_quality/baseline"))
     parser.add_argument(
         "--accept-baseline",
-        action="store_true",
+        nargs="*",
+        default=None,
+        metavar="DATASET",
         help=(
-            "Overwrite the committed baseline with current stats. Never run this as "
-            "part of `dvc repro`/the Airflow DAG -- only via `make data-quality-baseline`."
+            "Overwrite the committed baseline for one or more datasets with current "
+            f"stats (choices: {', '.join(BASELINE_DATASETS)}). Requires at least one "
+            "name -- bare --accept-baseline with none refuses rather than rewriting "
+            "every baseline. Never run as part of `dvc repro`/the Airflow DAG -- only "
+            "via `make data-quality-baseline DATASETS=...`."
         ),
     )
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
@@ -670,14 +684,37 @@ def main(argv: list[str] | None = None) -> None:
     _write_json(args.stats_dir / "glaucoma_stats.json", glaucoma_stats)
     _write_json(args.stats_dir / "synthetic_stats.json", synthetic_stats)
 
-    if args.accept_baseline:
+    if args.accept_baseline is not None:
         # Deliberately short-circuits before any threshold/params.yaml parsing --
         # accepting a baseline never needs expectation thresholds, only the stats above.
-        _write_json(args.baseline_dir / "t5_baseline.json", t5_stats)
-        _write_json(args.baseline_dir / "ade_baseline.json", ade_stats)
-        _write_json(args.baseline_dir / "glaucoma_baseline.json", glaucoma_stats)
-        _write_json(args.baseline_dir / "synthetic_baseline.json", synthetic_stats)
-        print(f"Accepted current stats as new baseline in {args.baseline_dir}")
+        if not args.accept_baseline:
+            print(
+                "ERROR: --accept-baseline requires at least one dataset name -- it "
+                "never rewrites every baseline by default. Choices: "
+                f"{', '.join(BASELINE_DATASETS)}"
+            )
+            sys.exit(1)
+
+        unknown = [name for name in args.accept_baseline if name not in BASELINE_DATASETS]
+        if unknown:
+            print(
+                f"ERROR: unknown dataset(s) for --accept-baseline: {', '.join(unknown)}. "
+                f"Choices: {', '.join(BASELINE_DATASETS)}"
+            )
+            sys.exit(1)
+
+        stats_by_dataset = {
+            "t5": t5_stats,
+            "ade": ade_stats,
+            "glaucoma": glaucoma_stats,
+            "synthetic": synthetic_stats,
+        }
+        for name in args.accept_baseline:
+            _write_json(args.baseline_dir / f"{name}_baseline.json", stats_by_dataset[name])
+        print(
+            f"Accepted current stats as new baseline for {', '.join(args.accept_baseline)} "
+            f"in {args.baseline_dir}"
+        )
         return
 
     config = load_data_quality_params(args.params_path)
