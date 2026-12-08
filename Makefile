@@ -1,4 +1,4 @@
-.PHONY: setup lint test mix-t5 build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dev-eval ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap synthetic-abbrev-check
+.PHONY: setup lint test mix-t5 build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dev-eval ade-dev-t5 ade-compare-dev-ablation ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap synthetic-abbrev-check
 
 setup:
 	python -m pip install --upgrade pip
@@ -63,6 +63,20 @@ ade-false-positives:
 ade-dev-eval:
 	python -m lablens.ade_eval --split dev
 	python -m lablens.bias_eval --dataset ade --tier dev --show-slice abbreviation
+
+# Dev-split t5 eval for one fine-tuned checkpoint, labeled for ade_compare_runs.
+# Usage: make ade-dev-t5 MODEL=models/flan-t5-v2-s42 LABEL=v2_s42
+ade-dev-t5:
+	python -m lablens.ade_eval --extractor t5 --model-dir $(MODEL) --split dev --run-label $(LABEL)
+
+# Four-way paired comparison of the V2/V3 x seed42/seed1337 dev runs (from ade-dev-t5 above).
+# Relies on all four sharing one sample fingerprint (same dev sentences).
+ade-compare-dev-ablation:
+	python -m lablens.ade_compare_runs \
+		$(wildcard data/ade/runs/t5_v2_s42_*.json) \
+		$(wildcard data/ade/runs/t5_v2_s1337_*.json) \
+		$(wildcard data/ade/runs/t5_v3_s42_*.json) \
+		$(wildcard data/ade/runs/t5_v3_s1337_*.json)
 
 ade-dose-eval:
 	python -m lablens.ade_dose_eval --track
