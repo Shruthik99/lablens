@@ -1,5 +1,6 @@
-"""Compare 2-3 logged ade_eval.py runs on the same sentence sample: paired-bootstrap 95%
-confidence intervals for the differences in drug recall, drug precision, and F1.
+"""Compare 2-4 logged ade_eval.py/glaucoma_eval.py runs on the same sentence sample:
+paired-bootstrap 95% confidence intervals for the differences in drug recall, drug
+precision, and F1, for every pair of runs.
 
 Paired bootstrap resamples sentence *positions* (not sentence ids) with replacement, applying
 the same resampled positions to every run being compared each draw, then recomputes each run's
@@ -9,9 +10,10 @@ not an independent-samples one.
 
 Runs must share a sample fingerprint (computed by ade_eval.compute_sample_fingerprint over
 their sentence ids) -- otherwise they didn't evaluate the same sentences and a paired
-comparison isn't valid.
+comparison isn't valid. 4 runs (e.g. V1/V2/V3-candidate/V3-selected, or any run saved with a
+distinct --run-label) means 6 pairwise comparisons, all printed.
 
-Runnable as: python -m lablens.ade_compare_runs <run1.json> <run2.json> [<run3.json>]
+Runnable as: python -m lablens.ade_compare_runs <run1.json> <run2.json> [<run3.json>] [<run4.json>]
 """
 
 from __future__ import annotations
@@ -120,11 +122,11 @@ def format_comparison_report(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("runs", type=Path, nargs="+", help="2 or 3 run-record JSON files")
+    parser.add_argument("runs", type=Path, nargs="+", help="2 to 4 run-record JSON files")
     args = parser.parse_args()
 
-    if not 2 <= len(args.runs) <= 3:
-        parser.error("pass 2 or 3 run-record JSON files")
+    if not 2 <= len(args.runs) <= 4:
+        parser.error("pass 2 to 4 run-record JSON files")
 
     loaded = [(path.stem, load_run_record(path)) for path in args.runs]
 

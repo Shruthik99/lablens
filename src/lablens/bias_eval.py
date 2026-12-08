@@ -164,7 +164,13 @@ def _tier_of(record: dict[str, Any]) -> str | None:
 
 
 def discover_runs(dataset: str, data_dir: Path, tier: str) -> dict[str, Path]:
-    """Find every saved run record for one dataset/tier, keyed by extractor.
+    """Find every saved run record for one dataset/tier, keyed by run_label when the record
+    carries one, else by extractor -- the original behaviour.
+
+    A run_label (ade_eval.py's/glaucoma_eval.py's --run-label) distinguishes more than one
+    run of the SAME extractor (e.g. two fine-tuned T5 checkpoints being compared against
+    each other and against the rules/llm baselines); without it, at most one run per
+    extractor can be discovered per tier, same as before this existed.
 
     Discovered by reading each record's own labels rather than by hard-coding fingerprints,
     so re-running an evaluation (which changes the filename's hash) doesn't break this.
@@ -174,7 +180,7 @@ def discover_runs(dataset: str, data_dir: Path, tier: str) -> dict[str, Path]:
         with open(path, encoding="utf-8") as f:
             record = json.load(f)
         if _tier_of(record) == tier:
-            found[record["extractor"]] = path
+            found[record.get("run_label") or record["extractor"]] = path
     return found
 
 
@@ -515,6 +521,14 @@ def log_mlflow_run(run_data: dict[str, dict[str, Any]]) -> None:
         mlflow.log_metrics(run_data["metrics"])
 
 
+def _ordered_labels(records: dict[str, Any]) -> list[str]:
+    """EXTRACTORS first, in their familiar report order, then any other run_label sorted --
+    so a labeled run (e.g. a second T5 checkpoint, discovered under its own run_label rather
+    than under "t5") is included without disturbing the order every existing report uses."""
+    extras = sorted(label for label in records if label not in EXTRACTORS)
+    return [label for label in EXTRACTORS if label in records] + extras
+
+
 def analyze_dataset_tier(
     dataset: str,
     tier: str,
@@ -525,27 +539,26 @@ def analyze_dataset_tier(
     min_support: int = bias_slices.DEFAULT_MIN_SUPPORT,
     n_resamples: int = BOOTSTRAP_RESAMPLES,
 ) -> dict[str, Any] | None:
-    """Full analysis for one dataset/tier across every extractor with a saved run."""
+    """Full analysis for one dataset/tier across every discovered run (keyed by run_label
+    when present, else by extractor -- see discover_runs)."""
     runs = discover_runs(dataset, data_dir, tier)
     if not runs:
         logger.warning("no saved run records for dataset=%s tier=%s; skipping", dataset, tier)
         return None
 
     records = {}
-    for extractor, path in runs.items():
+    for label, path in runs.items():
         with open(path, encoding="utf-8") as f:
-            records[extractor] = json.load(f)
+            records[label] = json.load(f)
     fingerprint = verify_same_sample(records)
 
     gold_index = load_gold_index(dataset, data_dir)
     group_key = _GROUP_KEYS[dataset]
 
     per_extractor = {}
-    for extractor in EXTRACTORS:
-        if extractor not in records:
-            continue
-        rows = build_rows(records[extractor], gold_index, dataset, mode=mode, bins=bins)
-        per_extractor[extractor] = {
+    for label in _ordered_labels(records):
+        rows = build_rows(records[label], gold_index, dataset, mode=mode, bins=bins)
+        per_extractor[label] = {
             slice_name: analyze_slice(
                 rows,
                 slice_name,

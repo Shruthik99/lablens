@@ -1,3 +1,5 @@
+import itertools
+
 import pytest
 
 from lablens.ade_compare_runs import (
@@ -112,3 +114,65 @@ def test_compare_two_runs_returns_all_three_metrics():
 
     assert set(comparison.keys()) == {"recall", "precision", "f1"}
     assert comparison["recall"]["b"] == pytest.approx(1.0)
+
+
+# --- 2-4 run CLI validation ---
+
+
+def _write_run_file(path, extractor, fingerprint, per_sentence):
+    from lablens.ade_eval import save_run_record
+
+    save_run_record(
+        path,
+        extractor=extractor,
+        split_label="test (full)",
+        fingerprint=fingerprint,
+        metrics={"per_sentence": per_sentence},
+    )
+
+
+def test_main_accepts_and_compares_four_runs(tmp_path, monkeypatch, capsys):
+    """4 run-record files (e.g. V1/V2/V3-candidate/V3-selected) must run all C(4,2)=6
+    pairwise comparisons without the 2-3 cap raising."""
+    from lablens.ade_compare_runs import main
+
+    labels = ("v1", "v2", "v3", "v4")
+    paths = []
+    for i, label in enumerate(labels):
+        path = tmp_path / f"{label}.json"
+        _write_run_file(path, label, "fp", [sent(0, i, 2, 1, 1)])
+        paths.append(str(path))
+
+    monkeypatch.setattr("sys.argv", ["ade_compare_runs", *paths])
+    main()
+
+    output = capsys.readouterr().out
+    for a, b in itertools.combinations(labels, 2):
+        assert f"{a}  vs  {b}" in output
+
+
+def test_main_rejects_a_single_run(tmp_path, monkeypatch, capsys):
+    from lablens.ade_compare_runs import main
+
+    path = tmp_path / "v1.json"
+    _write_run_file(path, "v1", "fp", [sent(0, 1, 1, 1, 1)])
+
+    monkeypatch.setattr("sys.argv", ["ade_compare_runs", str(path)])
+    with pytest.raises(SystemExit):
+        main()
+    assert "2 to 4" in capsys.readouterr().err
+
+
+def test_main_rejects_five_runs(tmp_path, monkeypatch, capsys):
+    from lablens.ade_compare_runs import main
+
+    paths = []
+    for i in range(5):
+        path = tmp_path / f"v{i}.json"
+        _write_run_file(path, f"v{i}", "fp", [sent(0, 1, 1, 1, 1)])
+        paths.append(str(path))
+
+    monkeypatch.setattr("sys.argv", ["ade_compare_runs", *paths])
+    with pytest.raises(SystemExit):
+        main()
+    assert "2 to 4" in capsys.readouterr().err
