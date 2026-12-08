@@ -248,16 +248,36 @@ datasets.
   - **Invariance ages are adult-only (34, 67, 81).** Paediatric dosing is
     weight-based, so an identical-output expectation into childhood would encode a
     clinical error, not a fairness property -- no paediatric age is included.
-  - **Document-level drug matching overcounts abbreviation recall on
+  - **Document-level drug matching can overcount abbreviation recall on
     `documents_abbrev.jsonl`.** Every document restates one abbreviated prescription under
     its full ingredient name (the co-occurrence case), so that drug appears twice: once
     abbreviated, once not. A document- or sentence-level drug-*set* metric — which is what
-    `ade_eval.score_sentence` computes — then credits an extractor that only caught the
-    full name. Measured on the committed corpus with the rules extractor: **0.597
-    document-level vs 0.409 attributed per mention**, a 19-point inflation that is entirely
-    this artifact. Abbreviation recall on this corpus must be attributed by line or span;
-    `tests/test_synthetic_data.py::test_document_level_drug_matching_overcounts_abbreviation_recall`
-    pins the structure that makes that possible.
+    `ade_eval.score_sentence` computes — can then credit an extractor that only caught the
+    full name. Abbreviation recall on this corpus must therefore be attributed by line or
+    span, not by "does this drug name appear anywhere in the document" — see
+    `lablens.synthetic_eval.score_document`/`evaluate_documents`, and
+    `tests/test_synthetic_data.py::test_document_level_drug_matching_overcounts_abbreviation_recall`,
+    which pins the structural guarantee (the restatement is never on the same line as any
+    gold medication) that makes that attribution possible.
+    **Correction (2026-12-07):** an earlier version of this entry reported specific numbers
+    (0.597 document-level vs 0.409 per-mention) for the rules extractor, measured with an
+    ad hoc script that resolved an abbreviation's identity from the synthetic generator's
+    own abbreviation→generic map rather than from `drugs_match`/`extract_rules.lookup` (the
+    only resolution any real evaluation actually has access to). Recomputed correctly
+    (`tests/test_synthetic_eval.py`), **the rules extractor shows no such gap on this
+    corpus**: `drugs_match`'s gold-side identity resolution requires
+    `extract_rules.lookup(gold_drug)` to succeed, which it does only for the 7 of 17 pool
+    surfaces also curated in `extract_rules._ABBREVIATION_EXPANSIONS` — and rules catches
+    every one of those directly on its own prescription line, so the restatement never has
+    anything left to rescue. The artifact is real and the per-mention scorer is still
+    necessary — it is a genuine risk for T5/LLM, which can plausibly recognize an
+    ingredient's full name without recognizing its abbreviation, in a way a static lexicon
+    lookup cannot — but it is a property of what the EXTRACTOR fails to resolve, not an
+    automatic consequence of the corpus design, and the rules numbers above should not
+    have been cited as a demonstrated instance of it. A constructed scenario (a stub that
+    withholds exactly the recognizable-identity abbreviations) reproduces it reliably:
+    0.373 document-level vs 0.275 per-mention, in
+    `test_rules_extractor_abbreviation_corpus_per_mention_recall_is_lower_than_naive_document_level`.
   - **The abbreviation corpus is a probe, not a sample.** Every document carries every
     abbreviation axis by construction, so its length and medication-count distributions are
     narrow and deliberately unrepresentative. It is excluded from the synthetic

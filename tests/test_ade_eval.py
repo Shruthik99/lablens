@@ -513,3 +513,208 @@ def test_build_run_data_includes_model_for_llm_extractor():
 
     assert run_data["params"]["model"] == "qwen3:4b"
     assert "git_commit" not in run_data["params"]
+
+
+# --- build_extract_fn (shared extractor selection + grounding stats) ---------------
+
+
+def test_build_extract_fn_rules_has_no_grounding_stats():
+    from lablens.ade_eval import build_extract_fn
+
+    extract_fn, stats = build_extract_fn("rules")
+
+    assert stats is None
+    assert extract_fn("Aspirin 81 mg PO daily.")  # callable, runs the real rules extractor
+
+
+def test_build_extract_fn_t5_returns_a_shared_grounding_stats(monkeypatch):
+    """The same GroundingStats instance must be the one extract_t5.extract mutates, so it
+    accumulates across every call made through extract_fn."""
+    from lablens import extract_t5
+    from lablens.ade_eval import build_extract_fn
+    from lablens.grounding import GroundingStats
+
+    captured = {}
+
+    def fake_extract(text, model_dir=None, stats=None):
+        captured["stats"] = stats
+        if stats is not None:
+            stats.ungrounded_drugs += 1
+        return []
+
+    monkeypatch.setattr(extract_t5, "extract", fake_extract)
+
+    extract_fn, stats = build_extract_fn("t5", model_dir="models/flan-t5")
+
+    assert isinstance(stats, GroundingStats)
+    extract_fn("some text")
+    assert captured["stats"] is stats
+    assert stats.ungrounded_drugs == 1
+
+
+def test_build_extract_fn_llm_returns_a_shared_grounding_stats(monkeypatch):
+    from lablens import extract_llm
+    from lablens.ade_eval import build_extract_fn
+    from lablens.grounding import GroundingStats
+
+    captured = {}
+
+    def fake_extract(text, model=None, stats=None):
+        captured["stats"] = stats
+        return []
+
+    monkeypatch.setattr(extract_llm, "extract", fake_extract)
+
+    extract_fn, stats = build_extract_fn("llm", model="qwen3:4b")
+
+    assert isinstance(stats, GroundingStats)
+    extract_fn("some text")
+    assert captured["stats"] is stats
+
+
+# --- format_grounding_line -----------------------------------------------------------
+
+
+def test_format_grounding_line_is_none_for_rules():
+    from lablens.ade_eval import format_grounding_line
+
+    assert format_grounding_line(None) is None
+
+
+def test_format_grounding_line_reports_every_field():
+    from dataclasses import asdict
+
+    from lablens.ade_eval import format_grounding_line
+    from lablens.grounding import GroundingStats
+
+    stats = GroundingStats(
+        ungrounded_drugs=2,
+        ungrounded_values=3,
+        rescued_drugs=1,
+        parse_failures=4,
+        duplicates_removed=5,
+    )
+
+    line = format_grounding_line(asdict(stats))
+
+    assert "parse_failures=4" in line
+    assert "ungrounded_drugs=2" in line
+    assert "ungrounded_values=3" in line
+    assert "duplicates_removed=5" in line
+    assert "rescued_drugs=1" in line
+
+
+def test_format_report_includes_grounding_line_when_given():
+    metrics = evaluate_sentences(
+        [make_record(text="a", drugs=["metformin"])], lambda text: [make_med("metformin")]
+    )
+    grounding = {
+        "ungrounded_drugs": 1,
+        "ungrounded_values": 0,
+        "rescued_drugs": 0,
+        "parse_failures": 0,
+        "duplicates_removed": 0,
+    }
+
+    report = format_report("t5", "test (full)", metrics, grounding)
+
+    assert "Grounding" in report
+    assert "ungrounded_drugs=1" in report
+
+
+def test_format_report_omits_grounding_line_when_absent():
+    metrics = evaluate_sentences(
+        [make_record(text="a", drugs=["metformin"])], lambda text: [make_med("metformin")]
+    )
+
+    report = format_report("rules", "test (full)", metrics)
+
+    assert "Grounding" not in report
+
+
+# --- run_label / grounding plumbing through save_run_record / build_run_data -------
+
+
+def test_save_run_record_defaults_run_label_and_grounding_to_none(tmp_path):
+    metrics = evaluate_sentences(
+        [make_record(text="a", drugs=["aspirin"])], lambda text: [make_med("aspirin")]
+    )
+    path = tmp_path / "rules_abc123.json"
+
+    save_run_record(
+        path, extractor="rules", split_label="test (full)", fingerprint="abc123", metrics=metrics
+    )
+    loaded = load_run_record(path)
+
+    assert loaded["run_label"] is None
+    assert loaded["grounding"] is None
+
+
+def test_save_run_record_stores_run_label_and_grounding(tmp_path):
+    metrics = evaluate_sentences(
+        [make_record(text="a", drugs=["aspirin"])], lambda text: [make_med("aspirin")]
+    )
+    path = tmp_path / "t5_v2_abc123.json"
+    grounding = {
+        "ungrounded_drugs": 0,
+        "ungrounded_values": 1,
+        "rescued_drugs": 0,
+        "parse_failures": 0,
+        "duplicates_removed": 0,
+    }
+
+    save_run_record(
+        path,
+        extractor="t5",
+        split_label="test (full)",
+        fingerprint="abc123",
+        metrics=metrics,
+        run_label="v2",
+        grounding=grounding,
+    )
+    loaded = load_run_record(path)
+
+    assert loaded["run_label"] == "v2"
+    assert loaded["grounding"] == grounding
+
+
+def test_build_run_data_omits_run_label_and_grounding_by_default():
+    metrics = evaluate_sentences([], lambda text: [])
+
+    run_data = build_run_data(
+        "rules",
+        "test (full)",
+        metrics,
+        sentences_sha256="x",
+        split_file_sha256="y",
+        git_commit=None,
+    )
+
+    assert "run_label" not in run_data["params"]
+    assert not any(key.startswith("grounding_") for key in run_data["metrics"])
+
+
+def test_build_run_data_includes_run_label_and_flattened_grounding_metrics():
+    metrics = evaluate_sentences([], lambda text: [])
+    grounding = {
+        "ungrounded_drugs": 2,
+        "ungrounded_values": 0,
+        "rescued_drugs": 0,
+        "parse_failures": 1,
+        "duplicates_removed": 0,
+    }
+
+    run_data = build_run_data(
+        "t5",
+        "test (full)",
+        metrics,
+        sentences_sha256="x",
+        split_file_sha256="y",
+        git_commit=None,
+        run_label="v2",
+        grounding=grounding,
+    )
+
+    assert run_data["params"]["run_label"] == "v2"
+    assert run_data["metrics"]["grounding_ungrounded_drugs"] == 2
+    assert run_data["metrics"]["grounding_parse_failures"] == 1

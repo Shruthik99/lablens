@@ -31,7 +31,14 @@ limitation), so patient/note independence is unknown and these intervals may sti
 narrower than the true uncertainty across patients.
 
 Runnable as: python -m lablens.glaucoma_eval [--extractor {rules,llm,t5}] [--view
-    {deduplicated,original}] [--sample full|300] [--track]
+    {deduplicated,original}] [--sample full|300] [--run-label LABEL] [--track]
+
+Each run is saved to data/glaucoma/runs/{extractor}_{view}_{sample_label}_{fingerprint}.json,
+or with "_{run_label}" appended when --run-label is given, so more than one run of the same
+extractor (e.g. two fine-tuned T5 checkpoints) can coexist without overwriting each other --
+bias_eval.py's discover_runs keys on run_label when present, falling back to extractor
+otherwise. extract_fn selection and grounding-stats collection are shared with ade_eval.py via
+ade_eval.build_extract_fn.
 """
 
 from __future__ import annotations
@@ -43,11 +50,11 @@ import re
 import statistics
 import sys
 import time
-from functools import partial
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from lablens import ade_eval, extract_llm, extract_rules, extract_t5, glaucoma_views
+from lablens import ade_eval, extract_rules, extract_t5, glaucoma_views
 from lablens.evaluate import _git_commit, _sha256_file
 from lablens.glaucoma_data import LABEL_FIELD_MAP, count_labels
 from lablens.schema import Medication
@@ -363,7 +370,12 @@ def evaluate_view(records: list[dict[str, Any]], extract_fn: Any) -> dict[str, A
     }
 
 
-def format_report(view: str, metrics: dict[str, Any], exclusion_stats: dict[str, Any]) -> str:
+def format_report(
+    view: str,
+    metrics: dict[str, Any],
+    exclusion_stats: dict[str, Any],
+    grounding: dict[str, int] | None = None,
+) -> str:
     drug = metrics["drug"]
     lines = [
         f"Glaucoma external evaluation -- view: {view}  N sentences scored: {metrics['n_sentences']}",
@@ -440,6 +452,9 @@ def format_report(view: str, metrics: dict[str, Any], exclusion_stats: dict[str,
         "per-sentence note identifier, so patient/note independence is unknown -- these "
         "intervals may still be narrower than the true uncertainty across patients."
     )
+    grounding_line = ade_eval.format_grounding_line(grounding)
+    if grounding_line is not None:
+        lines.append(grounding_line)
     lines.append(
         "Note: RxClass is not used anywhere in this evaluation, for filtering or scoring -- "
         "drug class and ophthalmic indication are not the same thing."
@@ -473,6 +488,8 @@ def build_run_data(
     sample_fingerprint: str | None = None,
     model: str | None = None,
     model_dir: str | None = None,
+    run_label: str | None = None,
+    grounding: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Build the MLflow params/metrics payload for one glaucoma evaluation run."""
     drug = metrics["drug"]
@@ -495,6 +512,8 @@ def build_run_data(
         params["model"] = model
     if model_dir is not None:
         params["model_dir"] = model_dir
+    if run_label is not None:
+        params["run_label"] = run_label
 
     run_metrics: dict[str, Any] = {
         "drug_recall": drug["recall"],
@@ -543,6 +562,9 @@ def build_run_data(
     for name, count in metrics["unmapped_label_counts"].items():
         run_metrics["n_unmapped_" + name.lower().replace(" ", "_")] = count
 
+    if grounding is not None:
+        run_metrics.update({f"grounding_{key}": value for key, value in grounding.items()})
+
     return {"params": params, "metrics": run_metrics}
 
 
@@ -557,6 +579,8 @@ def log_mlflow_run(
     sample_fingerprint: str | None = None,
     model: str | None = None,
     model_dir: str | None = None,
+    run_label: str | None = None,
+    grounding: dict[str, int] | None = None,
 ) -> None:
     """Log one glaucoma evaluation run to MLflow, experiment "glaucoma-eval" (kept separate
     from "ade-corpus-eval"/"medication-extraction": different params/metrics shape)."""
@@ -573,6 +597,8 @@ def log_mlflow_run(
         sample_fingerprint=sample_fingerprint,
         model=model,
         model_dir=model_dir,
+        run_label=run_label,
+        grounding=grounding,
     )
 
     mlflow.set_tracking_uri("sqlite:///mlflow.db")
@@ -590,16 +616,22 @@ def save_run_record(
     sample_label: str,
     fingerprint: str,
     metrics: dict[str, Any],
+    run_label: str | None = None,
+    grounding: dict[str, int] | None = None,
 ) -> None:
     """Save this run's per-sentence results alongside its aggregate metrics, for
     ade_compare_runs.py -- per_sentence entries use ADE-compatible key names
     (recall_hits/recall_total/precision_hits/precision_total/id) so that module is reusable
-    unmodified."""
+    unmodified.
+
+    run_label/grounding mirror ade_eval.save_run_record -- see its docstring."""
     record = {
         "extractor": extractor,
+        "run_label": run_label,
         "view": view,
         "sample_label": sample_label,
         "fingerprint": fingerprint,
+        "grounding": grounding,
         "metrics": {k: v for k, v in metrics.items() if k != "per_sentence"},
         "per_sentence": metrics["per_sentence"],
     }
@@ -649,27 +681,40 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     parser.add_argument(
         "--track", action="store_true", help="Log this run to MLflow (experiment 'glaucoma-eval')."
     )
+    parser.add_argument(
+        "--run-label",
+        default=None,
+        help=(
+            "Distinguishes this run from another run of the same --extractor (e.g. two "
+            "fine-tuned T5 checkpoints). Stored in the run record and appended to the "
+            "saved filename; bias_eval.py's discover_runs keys on it when present. Omit "
+            "for the original single-run-per-extractor behaviour."
+        ),
+    )
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
 
     records, exclusion_stats, sample_label = resolve_records(args.data_dir, args.view, args.sample)
 
-    if args.extractor == "llm":
-        extract_fn = partial(extract_llm.extract, model=args.model)
-    elif args.extractor == "t5":
-        extract_fn = partial(extract_t5.extract, model_dir=args.model_dir)
-    else:
-        extract_rules.warm_lexicon_cache(args.lexicon_mode)
-        extract_fn = partial(extract_rules.extract, mode=args.lexicon_mode)
+    extract_fn, grounding_stats = ade_eval.build_extract_fn(
+        args.extractor,
+        model=args.model,
+        model_dir=args.model_dir,
+        lexicon_mode=args.lexicon_mode,
+    )
 
     metrics = evaluate_view(records, extract_fn)
-    print(format_report(args.view, metrics, exclusion_stats))
+    grounding = asdict(grounding_stats) if grounding_stats is not None else None
+    print(format_report(args.view, metrics, exclusion_stats, grounding))
 
     fingerprint = ade_eval.compute_sample_fingerprint([r["source_line"] for r in records])
     print(f"Sample fingerprint: {fingerprint} ({len(records)} sentences)")
 
     sentences_path = args.data_dir / glaucoma_views.VIEW_FILENAMES[args.view]
+    label_suffix = f"_{args.run_label}" if args.run_label else ""
     run_record_path = (
-        args.data_dir / "runs" / f"{args.extractor}_{args.view}_{sample_label}_{fingerprint}.json"
+        args.data_dir
+        / "runs"
+        / f"{args.extractor}{label_suffix}_{args.view}_{sample_label}_{fingerprint}.json"
     )
     save_run_record(
         run_record_path,
@@ -678,6 +723,8 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         sample_label=sample_label,
         fingerprint=fingerprint,
         metrics=metrics,
+        run_label=args.run_label,
+        grounding=grounding,
     )
     print(f"Saved run record to {run_record_path} (for ade_compare_runs.py)")
 
@@ -692,6 +739,8 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             sample_fingerprint=fingerprint,
             model=args.model if args.extractor == "llm" else None,
             model_dir=args.model_dir if args.extractor == "t5" else None,
+            run_label=args.run_label,
+            grounding=grounding,
         )
 
     return metrics

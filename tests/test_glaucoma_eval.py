@@ -254,3 +254,121 @@ def test_build_run_data_includes_exclusion_and_ci_keys():
     assert run_data["params"]["conflicting_groups_excluded"] == 0
     assert "drug_recall" in run_data["metrics"]
     assert "n_unmapped_drug_use" in run_data["metrics"]
+
+
+# --- run_label / grounding plumbing (shared with ade_eval.py via build_extract_fn) ---
+
+
+def test_save_run_record_defaults_run_label_and_grounding_to_none(tmp_path):
+    from lablens.glaucoma_eval import load_run_record, save_run_record
+
+    records = [make_record(source_line=1, text="t", labels=[[0, 1, "DRUG"]], dup_group_key="1")]
+    metrics = evaluate_view(records, lambda text: [make_med("t")])
+    path = tmp_path / "rules_deduplicated_full_abc.json"
+
+    save_run_record(
+        path,
+        extractor="rules",
+        view="deduplicated",
+        sample_label="full",
+        fingerprint="abc",
+        metrics=metrics,
+    )
+    loaded = load_run_record(path)
+
+    assert loaded["run_label"] is None
+    assert loaded["grounding"] is None
+
+
+def test_save_run_record_stores_run_label_and_grounding(tmp_path):
+    from lablens.glaucoma_eval import load_run_record, save_run_record
+
+    records = [make_record(source_line=1, text="t", labels=[[0, 1, "DRUG"]], dup_group_key="1")]
+    metrics = evaluate_view(records, lambda text: [make_med("t")])
+    path = tmp_path / "t5_v2_deduplicated_full_abc.json"
+    grounding = {
+        "ungrounded_drugs": 1,
+        "ungrounded_values": 0,
+        "rescued_drugs": 0,
+        "parse_failures": 0,
+        "duplicates_removed": 0,
+    }
+
+    save_run_record(
+        path,
+        extractor="t5",
+        view="deduplicated",
+        sample_label="full",
+        fingerprint="abc",
+        metrics=metrics,
+        run_label="v2",
+        grounding=grounding,
+    )
+    loaded = load_run_record(path)
+
+    assert loaded["run_label"] == "v2"
+    assert loaded["grounding"] == grounding
+
+
+def test_build_run_data_includes_run_label_and_flattened_grounding_metrics():
+    records = [
+        make_record(
+            source_line=1, text="Latanoprost daily.", labels=[[0, 11, "DRUG"]], dup_group_key="1"
+        )
+    ]
+    metrics = evaluate_view(records, lambda text: [make_med("latanoprost")])
+    exclusion_stats = {"conflicting_groups_excluded": 0, "original_records_excluded": 0}
+    grounding = {
+        "ungrounded_drugs": 1,
+        "ungrounded_values": 2,
+        "rescued_drugs": 0,
+        "parse_failures": 0,
+        "duplicates_removed": 0,
+    }
+
+    run_data = build_run_data(
+        "t5",
+        "deduplicated",
+        "full",
+        metrics,
+        exclusion_stats,
+        sentences_sha256="abc",
+        git_commit=None,
+        run_label="v2",
+        grounding=grounding,
+    )
+
+    assert run_data["params"]["run_label"] == "v2"
+    assert run_data["metrics"]["grounding_ungrounded_drugs"] == 1
+    assert run_data["metrics"]["grounding_ungrounded_values"] == 2
+
+
+def test_format_report_includes_grounding_line_when_given():
+    from lablens.glaucoma_eval import format_report
+
+    records = [make_record(source_line=1, text="t", labels=[[0, 1, "DRUG"]], dup_group_key="1")]
+    metrics = evaluate_view(records, lambda text: [make_med("t")])
+    exclusion_stats = {"conflicting_groups_excluded": 0, "original_records_excluded": 0}
+    grounding = {
+        "ungrounded_drugs": 3,
+        "ungrounded_values": 0,
+        "rescued_drugs": 0,
+        "parse_failures": 0,
+        "duplicates_removed": 0,
+    }
+
+    report = format_report("deduplicated", metrics, exclusion_stats, grounding)
+
+    assert "ungrounded_drugs=3" in report
+
+
+def test_format_report_omits_grounding_line_by_default():
+    from lablens.glaucoma_eval import format_report
+
+    records = [make_record(source_line=1, text="t", labels=[[0, 1, "DRUG"]], dup_group_key="1")]
+    metrics = evaluate_view(records, lambda text: [make_med("t")])
+    exclusion_stats = {"conflicting_groups_excluded": 0, "original_records_excluded": 0}
+
+    report = format_report("deduplicated", metrics, exclusion_stats)
+
+    assert "Grounding" not in report

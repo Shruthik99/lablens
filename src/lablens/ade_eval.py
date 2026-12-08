@@ -7,9 +7,14 @@ this for any extractor: "full" for every test sentence, or a number for a fixed 
 that size (same seed, so e.g. "rules" and "t5" both passed --sample 300 draw the identical
 300 sentences). Test is report-only: nothing here tunes against it. Requires
 data/ade/sentences.jsonl and data/ade/split.json (python -m lablens.ade_data first). Each run
-is saved to data/ade/runs/{extractor}_{fingerprint}.json for ade_compare_runs.py.
+is saved to data/ade/runs/{extractor}_{fingerprint}.json for ade_compare_runs.py --
+data/ade/runs/{extractor}_{run_label}_{fingerprint}.json when --run-label is given, so more
+than one run of the same extractor (e.g. two fine-tuned T5 checkpoints) can coexist without
+overwriting each other; bias_eval.py's discover_runs keys on run_label when present, falling
+back to extractor when it isn't.
 
-Runnable as: python -m lablens.ade_eval [--extractor {rules,llm,t5}] [--sample full|N] [--track]
+Runnable as: python -m lablens.ade_eval [--extractor {rules,llm,t5}] [--sample full|N]
+    [--run-label LABEL] [--track]
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ import re
 import statistics
 import sys
 import time
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -29,7 +35,7 @@ from typing import Any
 from lablens import extract_llm, extract_rules, extract_t5
 from lablens.ade_data import load_sentences, load_split
 from lablens.evaluate import _git_commit, _sha256_file
-from lablens.grounding import normalize
+from lablens.grounding import GroundingStats, normalize
 from lablens.schema import Medication
 
 DEFAULT_DATA_DIR = Path("data/ade")
@@ -213,6 +219,35 @@ def _percentile(values: list[float], pct: float) -> float:
     return ordered[index]
 
 
+def build_extract_fn(
+    extractor: str,
+    *,
+    model: str = "qwen3:4b",
+    model_dir: str = extract_t5.DEFAULT_MODEL_DIR,
+    lexicon_mode: str = extract_rules.DEFAULT_LEXICON_MODE,
+) -> tuple[Any, GroundingStats | None]:
+    """Build the extract_fn + a shared GroundingStats for one evaluation run, reused by
+    ade_eval.py and glaucoma_eval.py so extractor selection and grounding-stats collection
+    stay in one place.
+
+    llm/t5 generate from a model and can hallucinate or produce malformed output, so each
+    gets its own GroundingStats instance, threaded through every call via functools.partial
+    -- the same mutable object accumulates ungrounded_drugs/ungrounded_values/
+    parse_failures/duplicates_removed across the whole run (see
+    lablens.grounding.GroundingStats). rules is a lexicon matcher with no grounding step at
+    all (nothing to hallucinate, nothing to ground), so it gets no GroundingStats -- callers
+    must treat a None stats as "not applicable", never as "zero".
+    """
+    if extractor == "llm":
+        stats = GroundingStats()
+        return partial(extract_llm.extract, model=model, stats=stats), stats
+    if extractor == "t5":
+        stats = GroundingStats()
+        return partial(extract_t5.extract, model_dir=model_dir, stats=stats), stats
+    extract_rules.warm_lexicon_cache(lexicon_mode)
+    return partial(extract_rules.extract, mode=lexicon_mode), None
+
+
 def evaluate_sentences(records: list[dict[str, Any]], extract_fn: Any) -> dict[str, Any]:
     """Run extract_fn over every record, computing micro recall/precision/dose-accuracy
     with bootstrap CIs, gold drug-mention/dose-pair counts, and per-sentence latency (avg,
@@ -256,7 +291,27 @@ def _fmt_rate(rate: float, ci: tuple[float, float] | None) -> str:
     return f"{rate:.3f} [{ci[0]:.3f}, {ci[1]:.3f}]"
 
 
-def format_report(extractor: str, split_label: str, metrics: dict[str, Any]) -> str:
+def format_grounding_line(grounding: dict[str, int] | None) -> str | None:
+    """One summary line for a run's grounding stats, or None when not applicable (rules has
+    no grounding step -- see build_extract_fn)."""
+    if grounding is None:
+        return None
+    return (
+        "Grounding (this extractor generates and can hallucinate; rules has no grounding "
+        f"step and reports none): parse_failures={grounding['parse_failures']} "
+        f"ungrounded_drugs={grounding['ungrounded_drugs']} "
+        f"ungrounded_values={grounding['ungrounded_values']} "
+        f"duplicates_removed={grounding['duplicates_removed']} "
+        f"rescued_drugs={grounding['rescued_drugs']}"
+    )
+
+
+def format_report(
+    extractor: str,
+    split_label: str,
+    metrics: dict[str, Any],
+    grounding: dict[str, int] | None = None,
+) -> str:
     lines = [
         f"Extractor: {extractor}  Split: {split_label}  N sentences: {metrics['n_sentences']}",
         (
@@ -286,6 +341,9 @@ def format_report(extractor: str, split_label: str, metrics: dict[str, Any]) -> 
         f"median: {metrics['median_seconds_per_sentence']:.3f}s  "
         f"p95: {metrics['p95_seconds_per_sentence']:.3f}s"
     )
+    grounding_line = format_grounding_line(grounding)
+    if grounding_line is not None:
+        lines.append(grounding_line)
     return "\n".join(lines)
 
 
@@ -342,6 +400,8 @@ def build_run_data(
     sample_fingerprint: str | None = None,
     model: str | None = None,
     model_dir: str | None = None,
+    run_label: str | None = None,
+    grounding: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Build the MLflow params/metrics payload for one ADE Corpus v2 evaluation run."""
     params: dict[str, Any] = {
@@ -361,6 +421,8 @@ def build_run_data(
         params["model"] = model
     if model_dir is not None:
         params["model_dir"] = model_dir
+    if run_label is not None:
+        params["run_label"] = run_label
 
     run_metrics: dict[str, Any] = {
         "drug_recall": metrics["recall"],
@@ -384,6 +446,8 @@ def build_run_data(
             run_metrics["dose_accuracy_ci_low"], run_metrics["dose_accuracy_ci_high"] = metrics[
                 "dose_ci"
             ]
+    if grounding is not None:
+        run_metrics.update({f"grounding_{key}": value for key, value in grounding.items()})
 
     return {"params": params, "metrics": run_metrics}
 
@@ -398,6 +462,8 @@ def log_mlflow_run(
     sample_fingerprint: str | None = None,
     model: str | None = None,
     model_dir: str | None = None,
+    run_label: str | None = None,
+    grounding: dict[str, int] | None = None,
 ) -> None:
     """Log one ADE Corpus v2 evaluation run to MLflow, experiment "ade-corpus-eval" (kept
     separate from "medication-extraction": different params/metrics shape)."""
@@ -413,6 +479,8 @@ def log_mlflow_run(
         sample_fingerprint=sample_fingerprint,
         model=model,
         model_dir=model_dir,
+        run_label=run_label,
+        grounding=grounding,
     )
 
     mlflow.set_tracking_uri("sqlite:///mlflow.db")
@@ -423,15 +491,31 @@ def log_mlflow_run(
 
 
 def save_run_record(
-    path: Path, *, extractor: str, split_label: str, fingerprint: str, metrics: dict[str, Any]
+    path: Path,
+    *,
+    extractor: str,
+    split_label: str,
+    fingerprint: str,
+    metrics: dict[str, Any],
+    run_label: str | None = None,
+    grounding: dict[str, int] | None = None,
 ) -> None:
     """Save this run's per-sentence results (keyed by sentence id) alongside its aggregate
     metrics, for ade_compare_runs.py -- a paired bootstrap needs matched per-sentence data
-    from two runs, not just their aggregate rates."""
+    from two runs, not just their aggregate rates.
+
+    run_label distinguishes this run from another run of the SAME extractor (e.g. two
+    fine-tuned T5 checkpoints); bias_eval.discover_runs keys on it when present, falling back
+    to extractor when it's None -- the original, single-run-per-extractor behaviour.
+    grounding is this run's GroundingStats, or None for an extractor with no grounding step
+    (rules) -- see build_extract_fn.
+    """
     record = {
         "extractor": extractor,
+        "run_label": run_label,
         "split_label": split_label,
         "fingerprint": fingerprint,
+        "grounding": grounding,
         "metrics": {k: v for k, v in metrics.items() if k != "per_sentence"},
         "per_sentence": metrics["per_sentence"],
     }
@@ -490,6 +574,16 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         help="Log this run to MLflow (experiment 'ade-corpus-eval').",
     )
     parser.add_argument(
+        "--run-label",
+        default=None,
+        help=(
+            "Distinguishes this run from another run of the same --extractor (e.g. two "
+            "fine-tuned T5 checkpoints). Stored in the run record and appended to the "
+            "saved filename; bias_eval.py's discover_runs keys on it when present. Omit "
+            "for the original single-run-per-extractor behaviour."
+        ),
+    )
+    parser.add_argument(
         "--split",
         choices=["test", "dev"],
         default="test",
@@ -510,25 +604,28 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     records, split_label = select_records(all_records, split_data, sample_size, args.split)
     fingerprint = compute_sample_fingerprint([r["id"] for r in records])
 
-    if args.extractor == "llm":
-        extract_fn = partial(extract_llm.extract, model=args.model)
-    elif args.extractor == "t5":
-        extract_fn = partial(extract_t5.extract, model_dir=args.model_dir)
-    else:
-        extract_rules.warm_lexicon_cache(args.lexicon_mode)
-        extract_fn = partial(extract_rules.extract, mode=args.lexicon_mode)
+    extract_fn, grounding_stats = build_extract_fn(
+        args.extractor,
+        model=args.model,
+        model_dir=args.model_dir,
+        lexicon_mode=args.lexicon_mode,
+    )
 
     metrics = evaluate_sentences(records, extract_fn)
-    print(format_report(args.extractor, split_label, metrics))
+    grounding = asdict(grounding_stats) if grounding_stats is not None else None
+    print(format_report(args.extractor, split_label, metrics, grounding))
     print(f"Sample fingerprint: {fingerprint} ({len(records)} sentences)")
 
-    run_record_path = args.data_dir / "runs" / f"{args.extractor}_{fingerprint}.json"
+    label_suffix = f"_{args.run_label}" if args.run_label else ""
+    run_record_path = args.data_dir / "runs" / f"{args.extractor}{label_suffix}_{fingerprint}.json"
     save_run_record(
         run_record_path,
         extractor=args.extractor,
         split_label=split_label,
         fingerprint=fingerprint,
         metrics=metrics,
+        run_label=args.run_label,
+        grounding=grounding,
     )
     print(f"Saved run record to {run_record_path} (for ade_compare_runs.py)")
 
@@ -542,6 +639,8 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             sample_fingerprint=fingerprint,
             model=args.model if args.extractor == "llm" else None,
             model_dir=args.model_dir if args.extractor == "t5" else None,
+            run_label=args.run_label,
+            grounding=grounding,
         )
 
     return metrics

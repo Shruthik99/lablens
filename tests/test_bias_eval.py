@@ -470,3 +470,88 @@ def test_build_run_data_omits_undefined_recall_rather_than_logging_zero():
     metrics = build_run_data(report)["metrics"]
     assert "rules_drug_class_zero_support" in metrics
     assert "rules_drug_class_zero_recall" not in metrics
+
+
+# --- discover_runs / analyze_dataset_tier with run_label -----------------------------
+
+
+def test_discover_runs_keys_by_run_label_when_present(tmp_path):
+    runs = tmp_path / "runs"
+    _write_run(
+        runs / "t5_v2_aaa.json", "t5", "aaa", label="test (full)", extra={"run_label": "t5-v2"}
+    )
+    _write_run(
+        runs / "t5_v3_bbb.json", "t5", "bbb", label="test (full)", extra={"run_label": "t5-v3"}
+    )
+
+    found = discover_runs("ade", tmp_path, "full")
+
+    assert set(found) == {"t5-v2", "t5-v3"}
+    assert found["t5-v2"].name == "t5_v2_aaa.json"
+    assert found["t5-v3"].name == "t5_v3_bbb.json"
+
+
+def test_discover_runs_falls_back_to_extractor_when_run_label_is_absent(tmp_path):
+    """Backward compatibility: a record with no run_label key (the original shape) is still
+    keyed by its extractor, exactly as before run_label existed."""
+    runs = tmp_path / "runs"
+    _write_run(runs / "rules_aaa.json", "rules", "aaa", label="test (full)")
+
+    assert set(discover_runs("ade", tmp_path, "full")) == {"rules"}
+
+
+def test_discover_runs_falls_back_to_extractor_when_run_label_is_explicitly_none(tmp_path):
+    """save_run_record always writes a "run_label" key, defaulting to None when --run-label
+    wasn't given -- that must fall back the same way an absent key does."""
+    runs = tmp_path / "runs"
+    _write_run(
+        runs / "rules_aaa.json", "rules", "aaa", label="test (full)", extra={"run_label": None}
+    )
+
+    assert set(discover_runs("ade", tmp_path, "full")) == {"rules"}
+
+
+def test_analyze_dataset_tier_handles_two_labeled_runs_of_the_same_extractor(tmp_path):
+    """The scenario run_label exists for: two T5 checkpoints compared side by side, neither
+    one overwriting the other's saved run record."""
+    data_dir = tmp_path / "ade"
+    sentences_path = data_dir / "sentences.jsonl"
+    sentences_path.parent.mkdir(parents=True)
+    sentences_path.write_text(
+        json.dumps({"id": 0, "text": "Aspirin daily.", "drugs": ["aspirin"], "dosages": []}) + "\n",
+        encoding="utf-8",
+    )
+
+    def _run_record(fingerprint, run_label, recall_hits):
+        return {
+            "extractor": "t5",
+            "run_label": run_label,
+            "fingerprint": fingerprint,
+            "split_label": "test (full)",
+            "metrics": {},
+            "per_sentence": [
+                {
+                    "id": 0,
+                    "recall_hits": recall_hits,
+                    "recall_total": 1,
+                    "precision_hits": recall_hits,
+                    "precision_total": 1,
+                }
+            ],
+        }
+
+    runs_dir = data_dir / "runs"
+    runs_dir.mkdir()
+    (runs_dir / "t5_v2_fp.json").write_text(
+        json.dumps(_run_record("fp", "t5-v2", 1)), encoding="utf-8"
+    )
+    (runs_dir / "t5_v3_fp.json").write_text(
+        json.dumps(_run_record("fp", "t5-v3", 0)), encoding="utf-8"
+    )
+
+    from lablens.bias_eval import analyze_dataset_tier
+
+    report = analyze_dataset_tier("ade", "full", data_dir)
+
+    assert report is not None
+    assert set(report["extractors"]) == {"t5-v2", "t5-v3"}
