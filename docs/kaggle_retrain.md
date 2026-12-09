@@ -148,30 +148,46 @@ assert all(
 ), "data/t5-mixed md5 mismatch vs dvc.lock -- STOP, do not train"
 ```
 
-## 11–14. Train the four runs
+## 11–15. Train the four runs
 
 Same hyperparameters as V1 (`models/flan-t5/run_info.json`): `google/flan-t5-base`, max-input 768,
 max-target 256, epochs 3, batch 4, grad-accum 4, lr 3e-4, warmup 0.06, fp32, gradient checkpointing
 on — all `train_t5.py` defaults except `--batch`/`--grad-accum`. Only `--data`/`--out`/`--seed`
-vary. One cell per run.
+vary.
+
+**Force a single GPU.** On a T4 x2 notebook, `Seq2SeqTrainer` uses both GPUs by default, which
+doubles the *effective* batch size (per-device batch x grad-accum x device count) and roughly
+halves the step count versus the V1 run this is meant to match. Every command below is prefixed
+with `CUDA_VISIBLE_DEVICES=0` to pin it to one GPU. Expected step counts at epochs=3/batch=4/
+grad-accum=4 on a single GPU: **V2 (`data/t5`) 87 steps, V3 (`data/t5-mixed`) 108 steps** — if a
+run logs roughly half of these, the GPU pin didn't take effect.
+
+Clear any stale output directories first (e.g. left over from an interrupted run) so a training
+cell can't silently resume into a mismatched run:
 
 ```
-!python -m lablens.train_t5 --data data/t5 --out models/flan-t5-v2-s42 --batch 4 --grad-accum 4 --seed 42 --git-commit {GIT_COMMIT}
+!rm -rf models/flan-t5-v2-s42 models/flan-t5-v2-s1337 models/flan-t5-v3-s42 models/flan-t5-v3-s1337
+```
+
+One training cell per run:
+
+```
+!CUDA_VISIBLE_DEVICES=0 python -m lablens.train_t5 --data data/t5 --out models/flan-t5-v2-s42 --batch 4 --grad-accum 4 --seed 42 --git-commit {GIT_COMMIT}
 ```
 
 ```
-!python -m lablens.train_t5 --data data/t5 --out models/flan-t5-v2-s1337 --batch 4 --grad-accum 4 --seed 1337 --git-commit {GIT_COMMIT}
+!CUDA_VISIBLE_DEVICES=0 python -m lablens.train_t5 --data data/t5 --out models/flan-t5-v2-s1337 --batch 4 --grad-accum 4 --seed 1337 --git-commit {GIT_COMMIT}
 ```
 
 ```
-!python -m lablens.train_t5 --data data/t5-mixed --out models/flan-t5-v3-s42 --batch 4 --grad-accum 4 --seed 42 --git-commit {GIT_COMMIT}
+!CUDA_VISIBLE_DEVICES=0 python -m lablens.train_t5 --data data/t5-mixed --out models/flan-t5-v3-s42 --batch 4 --grad-accum 4 --seed 42 --git-commit {GIT_COMMIT}
 ```
 
 ```
-!python -m lablens.train_t5 --data data/t5-mixed --out models/flan-t5-v3-s1337 --batch 4 --grad-accum 4 --seed 1337 --git-commit {GIT_COMMIT}
+!CUDA_VISIBLE_DEVICES=0 python -m lablens.train_t5 --data data/t5-mixed --out models/flan-t5-v3-s1337 --batch 4 --grad-accum 4 --seed 1337 --git-commit {GIT_COMMIT}
 ```
 
-## 15–18. Zip each model folder separately
+## 16–19. Zip each model folder separately
 
 So the four downloads from Kaggle's output pane stay independent.
 

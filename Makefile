@@ -65,9 +65,12 @@ ade-dev-eval:
 	python -m lablens.bias_eval --dataset ade --tier dev --show-slice abbreviation
 
 # Dev-split t5 eval for one fine-tuned checkpoint, labeled for ade_compare_runs.
+# --sample full (ade_eval defaults t5 to a 300-sentence sample) so this matches ade-dev-eval's
+# full-dev rules run on the same sentences -- without it the two runs have different sample
+# fingerprints and ade_compare_runs can't pair them.
 # Usage: make ade-dev-t5 MODEL=models/flan-t5-v2-s42 LABEL=v2_s42
 ade-dev-t5:
-	python -m lablens.ade_eval --extractor t5 --model-dir $(MODEL) --split dev --run-label $(LABEL)
+	python -m lablens.ade_eval --extractor t5 --model-dir $(MODEL) --sample full --split dev --run-label $(LABEL)
 
 # Four-way paired comparison of the V2/V3 x seed42/seed1337 dev runs (from ade-dev-t5 above).
 # Relies on all four sharing one sample fingerprint (same dev sentences).
