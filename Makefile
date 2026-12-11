@@ -1,4 +1,4 @@
-.PHONY: setup lint test mix-t5 build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dev-eval ade-dev-t5 ade-compare-dev-ablation ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap synthetic-abbrev-check
+.PHONY: setup lint test mix-t5 build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dev-eval ade-dev-t5 ade-compare-dev-ablation ade-eval-final-rules ade-eval-final-t5 ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-eval-final-rules glaucoma-eval-final-t5 glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap synthetic-abbrev-check synthetic-eval-held-out synthetic-eval-abbreviation synthetic-eval-invariance
 
 setup:
 	python -m pip install --upgrade pip
@@ -90,6 +90,22 @@ ade-dose-false-positives:
 ade-compare-runs:
 	python -m lablens.ade_compare_runs $(RUNS)
 
+# ADE test-split final matrix (curated rules vs the selected V2/V3 checkpoints). LABEL
+# defaults to "curated" -- MUST stay non-empty: data/ade/runs/ already has a historical,
+# pre-abbreviation-curation rules_<fingerprint>.json at this same (test, full) fingerprint,
+# and an empty run-label would silently overwrite it. SAMPLE defaults to full; SAMPLE=300
+# reproduces the cached-Qwen fixed-300 sample (data/ade/runs/llm_961412c21009.json) for the
+# 4-way row. Compare with `make ade-compare-runs RUNS="..."` once each prints its saved path.
+# Usage: make ade-eval-final-rules
+#        make ade-eval-final-rules SAMPLE=300
+ade-eval-final-rules:
+	python -m lablens.ade_eval --extractor rules --split test --sample $(or $(SAMPLE),full) --run-label $(or $(LABEL),curated) --track
+
+# Usage: make ade-eval-final-t5 MODEL=models/flan-t5-v2-s42 LABEL=v2
+#        make ade-eval-final-t5 MODEL=models/flan-t5-v2-s42 LABEL=v2 SAMPLE=300
+ade-eval-final-t5:
+	python -m lablens.ade_eval --extractor t5 --model-dir $(MODEL) --split test --sample $(or $(SAMPLE),full) --run-label $(LABEL) --track
+
 ade-shingle-check:
 	python -m lablens.ade_shingle_check
 
@@ -116,6 +132,18 @@ glaucoma-eval-300-llm:
 
 glaucoma-compare-runs:
 	python -m lablens.ade_compare_runs $(RUNS)
+
+# Glaucoma deduplicated-view final matrix, reported post-hoc (glaucoma isn't part of model
+# selection -- that happened on ADE dev). LABEL defaults to "curated" -- MUST stay
+# non-empty, same collision reasoning as ade-eval-final-rules above (there's a historical
+# data/glaucoma/runs/rules_deduplicated_full_<fingerprint>.json at this same view/sample).
+# Compare with `make glaucoma-compare-runs RUNS="..."` once each prints its saved path.
+glaucoma-eval-final-rules:
+	python -m lablens.glaucoma_eval --extractor rules --view deduplicated --sample full --run-label $(or $(LABEL),curated) --track
+
+# Usage: make glaucoma-eval-final-t5 MODEL=models/flan-t5-v2-s42 LABEL=v2
+glaucoma-eval-final-t5:
+	python -m lablens.glaucoma_eval --extractor t5 --model-dir $(MODEL) --view deduplicated --sample full --run-label $(LABEL) --track
 
 glaucoma-shingle-check:
 	python -m lablens.glaucoma_shingle_check
@@ -235,6 +263,24 @@ synthetic-pool-overlap:
 # exercise abbreviated drug names specifically.
 synthetic-abbrev-check:
 	python -m lablens.synthetic_abbreviation_check $(if $(DATA_FILE),--data-file $(DATA_FILE),)
+
+# Synthetic held-out layout set (data/synthetic/documents_test.jsonl) -- reported, not used
+# for selection. EXTRACTOR=rules|t5; MODEL/LABEL only apply to t5. Compare with
+# `make ade-compare-runs RUNS="..."` (dataset-agnostic) once each prints its saved path.
+# Usage: make synthetic-eval-held-out EXTRACTOR=rules LABEL=curated
+#        make synthetic-eval-held-out EXTRACTOR=t5 MODEL=models/flan-t5-v2-s42 LABEL=v2
+synthetic-eval-held-out:
+	python -m lablens.synthetic_eval --eval-set held_out --extractor $(EXTRACTOR) $(if $(MODEL),--model-dir $(MODEL)) $(if $(LABEL),--run-label $(LABEL))
+
+# Synthetic abbreviation held-out slice -- the 20 of 50 documents_abbrev.jsonl documents
+# NOT used in V3 training (see t5_mix.py's --n-abbrev-train). Same params as above.
+synthetic-eval-abbreviation:
+	python -m lablens.synthetic_eval --eval-set abbreviation --extractor $(EXTRACTOR) $(if $(MODEL),--model-dir $(MODEL)) $(if $(LABEL),--run-label $(LABEL))
+
+# Demographic-invariance robustness check for the selected V2 model only -- no comparison,
+# no run record (see synthetic_eval.check_invariance).
+synthetic-eval-invariance:
+	python -m lablens.synthetic_eval --eval-set invariance --extractor t5 --model-dir models/flan-t5-v2-s42
 
 data-quality:
 	python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade \
