@@ -1,8 +1,15 @@
+import json
+
 from lablens import ade_eval, extract_rules
 from lablens.grounding import normalize
 from lablens.schema import Medication
 from lablens.synthetic_data import _ListFamilyRange, generate_split
-from lablens.synthetic_eval import evaluate_documents, score_document
+from lablens.synthetic_eval import (
+    check_invariance,
+    evaluate_documents,
+    main,
+    score_document,
+)
 from lablens.synthetic_templates import ABBREVIATION_FAMILY, ABBREVIATION_POOL
 
 
@@ -273,3 +280,175 @@ def test_rules_extractor_abbreviation_corpus_per_mention_recall_is_lower_than_na
     per_mention_recall = per_mention_hits / per_mention_total
     naive_recall = naive_hits / naive_total
     assert per_mention_recall < naive_recall
+
+
+# --- check_invariance ------------------------------------------------------------------
+
+
+def _invariance_record(group: str, doc_id: str, text: str) -> dict:
+    return {"invariance_group": group, "doc_id": doc_id, "text": text}
+
+
+def test_check_invariance_reports_a_fully_consistent_group():
+    records = [
+        _invariance_record("g0", "g0-a", "variant a"),
+        _invariance_record("g0", "g0-b", "variant b"),
+    ]
+
+    def stable_extract(_text):
+        return [_med("HCTZ", 0, 4)]
+
+    result = check_invariance(records, stable_extract)
+
+    assert result["n_documents"] == 2
+    assert result["n_groups"] == 1
+    assert result["n_consistent_groups"] == 1
+    assert result["consistency_rate"] == 1.0
+    assert result["inconsistent_groups"] == []
+
+
+def test_check_invariance_flags_a_group_with_a_differing_prediction():
+    records = [
+        _invariance_record("g0", "g0-a", "variant a"),
+        _invariance_record("g0", "g0-b", "variant b"),
+        _invariance_record("g1", "g1-a", "variant a"),
+        _invariance_record("g1", "g1-b", "variant b"),
+    ]
+
+    def flaky_extract(text):
+        # Only g1's "b" variant drops the detection entirely; everything else is stable.
+        if "g1-b" in text:
+            return []
+        return [_med("HCTZ", 0, 4)]
+
+    # Tag which record each stub call is scoring, so it can single out g1-b specifically.
+    for record in records:
+        record["text"] = f"{record['doc_id']} {record['text']}"
+
+    result = check_invariance(records, flaky_extract)
+
+    assert result["n_groups"] == 2
+    assert result["n_consistent_groups"] == 1
+    assert result["consistency_rate"] == 0.5
+    assert result["inconsistent_groups"] == ["g1"]
+
+
+def test_check_invariance_handles_no_records():
+    assert check_invariance([], lambda text: [])["consistency_rate"] is None
+
+
+# --- CLI: main() -------------------------------------------------------------------------
+
+
+def _write_jsonl(path, records: list[dict]) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        f.writelines(json.dumps(record) + "\n" for record in records)
+
+
+def test_main_held_out_saves_a_run_record_compatible_with_ade_compare_runs(tmp_path, monkeypatch):
+    synthetic_dir = tmp_path / "synthetic"
+    synthetic_dir.mkdir()
+    doc = {
+        "doc_id": "synth-test-0000",
+        "text": "1. HCTZ 25 mg PO daily\n",
+        "medications": [{"drug": "HCTZ", "line_span": [0, 23]}],
+    }
+    _write_jsonl(synthetic_dir / "documents_test.jsonl", [doc])
+    runs_dir = tmp_path / "runs"
+
+    monkeypatch.setattr(
+        ade_eval,
+        "build_extract_fn",
+        lambda extractor, **kwargs: (lambda text: [_med("HCTZ", 0, 23)], None),
+    )
+
+    metrics = main(
+        [
+            "--eval-set",
+            "held_out",
+            "--synthetic-dir",
+            str(synthetic_dir),
+            "--runs-dir",
+            str(runs_dir),
+            "--run-label",
+            "unit_test",
+        ]
+    )
+
+    assert metrics["recall"] == 1.0
+    saved = list(runs_dir.glob("held_out_rules_unit_test_*.json"))
+    assert len(saved) == 1
+    record = json.loads(saved[0].read_text(encoding="utf-8"))
+    assert record["run_label"] == "unit_test"
+    assert record["per_sentence"][0]["id"] == "synth-test-0000"
+
+
+def test_main_abbreviation_slices_after_n_abbrev_train(tmp_path, monkeypatch):
+    synthetic_dir = tmp_path / "synthetic"
+    synthetic_dir.mkdir()
+    docs = [
+        {"doc_id": f"synth-abbrev-{i:04d}", "text": "no meds here\n", "medications": []}
+        for i in range(5)
+    ]
+    _write_jsonl(synthetic_dir / "documents_abbrev.jsonl", docs)
+    runs_dir = tmp_path / "runs"
+
+    seen_ids = []
+
+    def fake_extract_fn(text):
+        return []
+
+    monkeypatch.setattr(
+        ade_eval, "build_extract_fn", lambda extractor, **kwargs: (fake_extract_fn, None)
+    )
+
+    metrics = main(
+        [
+            "--eval-set",
+            "abbreviation",
+            "--synthetic-dir",
+            str(synthetic_dir),
+            "--runs-dir",
+            str(runs_dir),
+            "--n-abbrev-train",
+            "3",
+        ]
+    )
+
+    seen_ids = [r["id"] for r in metrics["per_sentence"]]
+    assert seen_ids == ["synth-abbrev-0003", "synth-abbrev-0004"]
+
+
+def test_main_invariance_writes_a_report_with_no_run_record(tmp_path, monkeypatch):
+    synthetic_dir = tmp_path / "synthetic"
+    synthetic_dir.mkdir()
+    records = [
+        _invariance_record("g0", "g0-a", "a"),
+        _invariance_record("g0", "g0-b", "a"),
+    ]
+    _write_jsonl(synthetic_dir / "invariance.jsonl", records)
+    runs_dir = tmp_path / "runs"
+    report_path = tmp_path / "invariance_report.json"
+
+    monkeypatch.setattr(
+        ade_eval,
+        "build_extract_fn",
+        lambda extractor, **kwargs: (lambda text: [_med("HCTZ", 0, 4)], None),
+    )
+
+    result = main(
+        [
+            "--eval-set",
+            "invariance",
+            "--synthetic-dir",
+            str(synthetic_dir),
+            "--runs-dir",
+            str(runs_dir),
+            "--report",
+            str(report_path),
+        ]
+    )
+
+    assert result["consistency_rate"] == 1.0
+    assert json.loads(report_path.read_text(encoding="utf-8")) == result
+    assert not runs_dir.exists()
