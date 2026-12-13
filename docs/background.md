@@ -24,14 +24,15 @@ Taken together: LLMs can make clinical text easier to read, but usefulness and s
 
 ## How Lab Lens is different
 
-Lab Lens is a research prototype, not a product. What it tries to combine:
+Lab Lens is a research prototype, not a product. These are design goals, not a feature list — see
+the README for what works today. Lab Lens is designed to:
 
-- works on a document the patient has, from any hospital
-- shows the exact source text for every patient-specific fact
-- checks medication facts (dose, frequency, status) and says "your document doesn't say" instead of guessing
-- local-first processing
-- measures and reports its own errors (omissions, unsupported claims, wrong status)
-- English and Hindi, with drug names and doses kept exactly as written
+- work on a document the patient has, from any hospital
+- show the exact source text for every patient-specific fact
+- check medication facts (dose, frequency, and status — status is planned) and say "your document doesn't say" instead of guessing
+- process documents locally
+- measure and report its own errors (omissions, unsupported claims, and wrong status — status is planned)
+- keep drug names and doses exactly as written; English only, with multilingual support (Hindi, Spanish, French, Telugu, Tamil, Malayalam, Kannada) as future work
 
 ## How these findings shape the evaluation
 

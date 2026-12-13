@@ -1,8 +1,20 @@
 # Lab Lens
 
-Research prototype that helps patients and families understand hospital discharge documents.
-It extracts each medication (drug, dose, route, frequency, status) with the exact source text,
-explains medical terms, and answers questions only from the document and trusted sources.
+Research prototype with one goal: help patients and families understand their hospital discharge
+documents.
+
+**Working today.** Grounded medication extraction — drug, strength, dosage, route, frequency and
+duration — with the exact source line and character span behind every value; a value that is not
+literally in the document is never shown. Around it sit an evaluation harness (three extractors
+scored on public datasets, with bias slicing and MLflow tracking) and a reproducible DVC/Airflow
+data pipeline.
+
+**Planned for Phase 4.** Plain-language explanations, a discharge summary, question answering
+from the document and trusted sources, and medication status (continue/start/stop). The design is
+in [docs/architecture.md](docs/architecture.md) — target design, not working software.
+
+**Future work.** Multilingual support — Hindi, Spanish, French, Telugu, Tamil, Malayalam and
+Kannada — once the English version is complete. This version is English only.
 
 ## Scope
 - Research prototype, not medical advice, not for clinical use. No regulatory claims are made.
