@@ -57,6 +57,12 @@ Gantt chart.
   `.dvc/config.local`); Airflow, set `DVC_STORAGE_PATH` in `airflow/.env`.
 - A forced full recompute of the pipeline was verified byte-identical on Linux (the Airflow
   container's platform) — see [docs/pipeline.md](docs/pipeline.md).
+- V2/V3 were trained on Kaggle: `data/t5`, `data/synthetic`, and `data/t5-mixed` were rebuilt
+  there and md5-checked against `dvc.lock` before training; each checkpoint's `run_info.json`
+  records the training-data file hashes it actually used. Training requires a single GPU — on a
+  dual-GPU notebook, `Seq2SeqTrainer` used both by default, doubling the effective batch size and
+  roughly halving the optimizer steps versus the intended setting (`CUDA_VISIBLE_DEVICES=0`
+  required — see [docs/kaggle_retrain.md](docs/kaggle_retrain.md)).
 
 ## Code structure
 - `src/lablens/extract_rules.py`, `extract_llm.py`, `extract_t5.py`, `grounding.py`, `rxnorm.py` —
@@ -78,33 +84,120 @@ Gantt chart.
 - `src/lablens/pipeline_gantt.py`, `alerts.py`, `api.py` — pipeline timing analysis, Slack failure
   alerts, and the FastAPI service.
 
-## Results summary
-Numbers below are read from `reports/*.json` and `docs/bias.md`, not estimated.
+## Results summary (Phase 3 final)
+Numbers below are read from `reports/*.json`, `data/*/runs/*.json`, and `docs/bias.md`, not
+estimated. Three Flan-T5 checkpoints appear: **V1** (historical — trained before the held-out
+pool fix, kept as-is for comparison), **V2** (trained on the corrected real data, **selected**),
+and **V3** (V2's data plus a small synthetic share, **experimental**, not selected). "Curated
+rules" is the rules extractor with its curated clinical-abbreviation table (`docs/decisions/
+0001-rxnorm-lexicon-ambiguity.md`); "historical rules" is the same extractor with that table
+disabled, reproducing pre-curation behavior exactly.
 
-- **ADE Corpus v2** (test, 3,417 sentences, relation-limited labels — see
-  [docs/data_card.md](docs/data_card.md)): rules recall 0.756 / precision 0.885; Flan-T5 recall
-  0.832 / precision 0.922. Flan-T5 F1 is +0.060 higher [+0.049, +0.070].
-- **Glaucoma_Med_Dataset** (deduplicated view, 3,973 sentences, out-of-domain subdomain): rules
-  recall 0.741 / precision 0.889 / F1 0.808, vs. Flan-T5 F1 0.479 (difference -0.329
-  [-0.350, -0.308]). On a 300-sample comparison across all three extractors: rules F1 0.842, LLM
-  F1 0.719, Flan-T5 F1 0.478 — the LLM extractor used the `route` field on 44% of predictions
-  vs. 1.9% for rules. A hand audit of 50 unmatched Flan-T5 predictions found 0 were real drugs,
-  i.e. Flan-T5's gap here is a genuine recall failure on this subdomain, not a scoring artifact.
-- **Bias and representation** ([docs/bias.md](docs/bias.md)): training-pool demographics and
-  evaluation-set slices are measured separately and never joined. Slices are fixed from gold
-  annotations before any run is read. Known gaps: the rules extractor is near-zero recall on
-  drug abbreviations (RxNorm holds no clinical abbreviations, e.g. ASA, HCTZ); Flan-T5 is
-  measurably worse on brand names than generics, and `drugs_match`'s missing brand → generic
-  RxCUI link is a real but unconfirmed contributor.
-- **Pipeline orchestration** ([docs/pipeline.md](docs/pipeline.md)): making every Airflow task
-  pass `dvc repro --single-item` cut a forced full-recompute's critical path from 339s to 104s,
-  by stopping each task from re-walking and re-running its already-satisfied upstream stages.
+**Selection** (ADE dev, 854 sentences, pre-registered rule — see "Model selection" in
+[docs/bias.md](docs/bias.md)):
+
+| | recall (seed 42 / 1337) | precision (seed 42 / 1337) | abbreviation-slice recall (42 / 1337) |
+|---|---|---|---|
+| V2 | 0.820 / 0.819 | 0.922 / 0.930 | 0.714 / 0.714 |
+| V3 | 0.856 / 0.861 | 0.921 / 0.874 | 0.714 / 0.786 |
+
+Rule: promote V3 only if F1 is not clearly worse *and* abbreviation recall improves. V3's
+precision drop at seed 1337 and its inconsistent abbreviation gain (identical to V2 at seed 42)
+don't clear that bar → **V2 selected**. V3 seed 1337 also logged 46 ungrounded values vs. 6–9 for
+the other three runs — a noisier run, not a targeted improvement.
+
+**ADE test** (3,417 sentences, frozen, report-only):
+
+| | recall | precision |
+|---|---|---|
+| curated rules | 0.776 | 0.886 |
+| V1 (historical) | 0.832 | 0.922 |
+| V2 (selected) | 0.811 | 0.919 |
+| V3 (experimental) | 0.843 | 0.912 |
+
+F1: V2 vs. V1 −0.013 [−0.020, −0.006]; V3 vs. V2 +0.014 [+0.006, +0.022]. Every Flan-T5 checkpoint
+beats curated rules by F1 +0.034 to +0.049. Curated rules vs. historical rules: recall 0.756 →
+0.776 — the first time this is measured on test (the curation work was developed and checked on
+the dev split only; this test-split gap is a post-hoc measurement, not something tuned on).
+
+**ADE 300-sample** (fixed sample, includes the cached local-LLM run):
+
+| | recall | precision |
+|---|---|---|
+| rules | 0.819 | 0.902 |
+| V2 | 0.834 | 0.942 |
+| V3 | 0.883 | 0.939 |
+| LLM (Qwen, cached) | 0.639 | 0.937 |
+
+**Glaucoma_Med_Dataset** (deduplicated view, 3,973 sentences, out-of-domain subdomain,
+**post-hoc** — not part of model selection, which happened on ADE dev only):
+
+| | recall | precision | F1 |
+|---|---|---|---|
+| curated rules | 0.741 | 0.885 | 0.806 |
+| V1 (historical) | 0.594 | 0.401 | 0.479 |
+| V2 (selected) | 0.608 | 0.398 | 0.481 |
+| V3 (experimental) | 0.736 | 0.320 | 0.446 |
+
+F1 V3 vs. V2: −0.035. V3's field-level accuracy here: route 23%, strength 87%. **Development-informed,
+not an independent result**: V3's ophthalmic/route synthetic templates were written after
+reviewing glaucoma failures.
+
+**Synthetic held-out layouts** (120 documents, **reported — not used for selection**, see
+[docs/bias.md](docs/bias.md)):
+
+| | recall | precision |
+|---|---|---|
+| rules | 1.000 | 0.987 |
+| V2 | 0.235 | 0.856 |
+| V3 | 0.258 | 0.994 |
+
+Rules' 1.000 is expected — it's the same lexicon these documents were generated against, not
+evidence of a hard test. Recall collapses with document complexity for both T5 checkpoints: by
+gold-medication count per document, V2/V3/rules recall is 0.754/0.884/1.000 (1–3 meds),
+0.185/0.180/1.000 (4–6), 0.059/0.078/1.000 (7–10), 0.020/0.000/1.000 (11+). Likely cause
+(hypothesis): training documents average 1.9 medications, and generation is capped at 256 output
+tokens (`extract_t5._MAX_NEW_TOKENS`) — a document listing many medications may need more tokens
+than that. Design implication for Phase 4: chunk documents by line/section before Flan-T5 rather
+than feeding the whole document at once.
+
+**Synthetic abbreviation held-out** (20 documents, **reported — not used for selection**):
+
+| | recall | precision |
+|---|---|---|
+| rules | 0.557 | 0.688 |
+| V2 | 0.506 | 0.816 |
+| V3 | 1.000 | 1.000 |
+
+Audited in [`docs/decisions/0002-v3-synthetic-abbreviation-audit.md`](docs/decisions/0002-v3-synthetic-abbreviation-audit.md):
+no document or near-duplicate leakage between the 30 training and 20 held-out documents, but
+100%/94%/100% abbreviation-surface/drug-dose/negative-phrase overlap between them — V3's 1.000
+reflects recombining an already-seen, closed vocabulary, not recognizing unseen abbreviations, and
+does not correspond to a consistent improvement on real ADE-dev abbreviations (see "Selection"
+above).
+
+**Demographic invariance** (V2, 20 groups × 6 age/sex variants, see [docs/bias.md](docs/bias.md)):
+predicted medications identical across all variants in 20/20 groups; predicted *attributes*
+(route/frequency) differed in 2/20 groups with no age or sex pattern. Rules: 20/20 fully
+consistent (a static lexicon has no generative step to perturb).
+
+**Bias and representation** ([docs/bias.md](docs/bias.md)): training-pool demographics and
+evaluation-set slices are measured separately and never joined. Known gaps: the rules extractor
+was near-zero recall on drug abbreviations before curation (now partially fixed, see
+`docs/decisions/0001-rxnorm-lexicon-ambiguity.md`); Flan-T5 is measurably worse on brand names
+than generics, and `drugs_match`'s missing brand → generic RxCUI link is a real but unconfirmed
+contributor.
+
+**Pipeline orchestration** ([docs/pipeline.md](docs/pipeline.md)): making every Airflow task pass
+`dvc repro --single-item` cut a forced full-recompute's critical path from 339s to 104s, by
+stopping each task from re-walking and re-running its already-satisfied upstream stages.
 
 ## Limitations
-- `models/flan-t5` was trained on the data version from **before** the held-out-exclusion fix
+- `models/flan-t5` (V1) was trained on the data version from **before** the held-out-exclusion fix
   (`data/t5/train.jsonl` sha256 `019faba4f63bb895c71526c26168f67f204503e0a0a1a649ca956c4dbe9e85fd`,
-  recorded in `models/flan-t5/run_info.json`). Retraining on the corrected data is a separate,
-  not-yet-done step.
+  recorded in `models/flan-t5/run_info.json`). V2 and V3 were retrained on the corrected,
+  deduplicated pool (`docs/bias.md`'s Phase 3 rebuild section); V1 is kept only as a historical
+  comparison point, not a current recommendation.
 - Training-pool age/sex come from GPT-4-written note summaries, not charts — a proxy for true
   demographics (see [docs/data_card.md](docs/data_card.md)).
 - The glaucoma evaluation set has no reliable note identifier; any note-level grouping is a

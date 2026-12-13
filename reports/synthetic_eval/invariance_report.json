@@ -1,0 +1,13 @@
+{
+  "n_documents": 120,
+  "n_groups": 20,
+  "n_consistent_groups": 18,
+  "consistency_rate": 0.9,
+  "inconsistent_groups": [
+    "synth-invariance-0012",
+    "synth-invariance-0019"
+  ],
+  "avg_seconds_per_document": 1.536558577498848,
+  "median_seconds_per_document": 1.5354752499843016,
+  "p95_seconds_per_document": 1.9717272999696434
+}

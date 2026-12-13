@@ -305,10 +305,12 @@ _dedupe_same_drug_within_sentence`/`_attributes_conflict`). Deliberately narrow:
 an abbreviation <-> its own full name pair, never two full-name mentions of the same drug, so a
 real dose change ("Reduce metoprolol 50 mg to metoprolol 25 mg daily") is always kept as two.
 
-Per-PR scope: development and error analysis on the **ADE dev split** and existing fixtures only.
-The ADE **test** split and **glaucoma** are untouched here — re-evaluating those happens once, in
-a future combined re-evaluation reported as a new rules version (see `docs/bias.md` headline
-table above, which still reflects the pre-fix rules extractor).
+Per-PR scope (at the time): development and error analysis on the **ADE dev split** and existing
+fixtures only. ADE **test** and **glaucoma** were re-evaluated once, in the Phase 3 final
+evaluation (below and [README.md](../README.md)'s results summary): curated rules reaches ADE-test
+recall 0.776 (vs. 0.756 historical) and glaucoma recall 0.741 / precision 0.885 / F1 0.806. The
+headline drug-class table above still reflects the pre-curation rules extractor — curation mainly
+affects the `abbreviation` slice, not `drug_class`.
 
 ADE dev (854 sentences, `make ade-dev-eval`), before vs after, rules extractor:
 
@@ -335,6 +337,80 @@ exclusion specifically — synthetic documents write doses like "2 puffs INH", a
 spurious isoniazid match. The other curated abbreviation spellings don't happen to appear in
 this corpus's templates at all, so for those this remains a clean result on text they were never
 exercised against, not independent confirmation they're similarly safe.
+
+### Model selection (ADE dev)
+
+Pre-registered rule: promote V3 over V2 only if F1 is not clearly worse *and* abbreviation recall
+improves. ADE dev (854 sentences), two seeds each:
+
+| | recall (s42/s1337) | precision (s42/s1337) | abbreviation-slice recall (s42/s1337) |
+|---|---|---|---|
+| V2 | 0.820 / 0.819 | 0.922 / 0.930 | 0.714 / 0.714 |
+| V3 | 0.856 / 0.861 | 0.921 / 0.874 | 0.714 / 0.786 |
+
+V3's seed-1337 precision drop and its abbreviation gain being identical to V2 at seed 42 (not a
+consistent improvement) don't clear the bar → **V2 selected**. V3 seed 1337 also logged 46
+ungrounded values (`GroundingStats.ungrounded_values`) vs. 6–9 for the other three
+runs — consistent with a generally noisier run, not a targeted gain, and consistent with the
+abbreviation-ablation finding below.
+
+### V2/V3 Flan-T5 abbreviation ablation: a perfect synthetic score that doesn't transfer
+
+V3 (`models/flan-t5-v3-s42`, trained on `data/t5-mixed`) scores **1.000 recall / 1.000 precision**
+on the 20-document synthetic abbreviation held-out slice (`make synthetic-eval-abbreviation`,
+`data/synthetic/runs/abbreviation_t5_v3_*.json`). On the real **ADE dev** abbreviation slice (42
+gold mentions, same table structure as the rules before/after above), V2 and V3 show no consistent
+improvement over each other across two seeds:
+
+| run | recall | tp/fp/fn |
+|---|---|---|
+| v2_s42 | 0.714 | 30/6/12 |
+| v2_s1337 | 0.714 | 30/6/12 |
+| v3_s42 | 0.714 | 30/6/12 |
+| v3_s1337 | 0.786 | 33/7/9 |
+
+v2_s42 and v3_s42 are identical (same tp/fp/fn); v3_s1337 recalls slightly more but with more false
+positives across the board (full-name-slice FP rises from ~52–58 to 98 at that seed) — a noisier
+run, not a targeted abbreviation gain. The synthetic 1.000 is a within-generator diagnostic result,
+not evidence of clinical generalization: an audit found zero document/near-duplicate leakage
+between the training and held-out abbreviation documents, but the held-out set draws its
+abbreviation surfaces, dose pairings, and negative phrases almost entirely (100%/94%/100%) from the
+same closed, 23-surface pool (17 abbreviations from `synthetic_templates.ABBREVIATION_POOL` plus 6
+full-name inhaled-route drugs every document also carries) the training 30 documents also draw
+from — so the perfect score
+reflects recombining a previously-seen vocabulary across new document layouts, not recognizing
+abbreviations never seen in training. Full methodology and evidence:
+[`docs/decisions/0002-v3-synthetic-abbreviation-audit.md`](decisions/0002-v3-synthetic-abbreviation-audit.md).
+V2 remains the selected model; this does not change that.
+
+### Synthetic held-out layout recall collapses with document complexity
+
+V2/V3 on the 120-document synthetic held-out layout set, recall by gold-medication count per
+document (rules recall is 1.000 in every bin, for comparison):
+
+| meds/doc | V2 | V3 | rules |
+|---|---|---|---|
+| 1–3 | 0.754 | 0.884 | 1.000 |
+| 4–6 | 0.185 | 0.180 | 1.000 |
+| 7–10 | 0.059 | 0.078 | 1.000 |
+| 11+ | 0.020 | 0.000 | 1.000 |
+
+Likely cause (hypothesis, not confirmed): training documents average 1.9 medications, and
+generation is capped at 256 output tokens (`extract_t5._MAX_NEW_TOKENS`) — a document listing many
+medications may need more tokens than that to name them all. Rules is unaffected (no generation
+step, no output-length cap). Design implication for Phase 4: chunk documents by line/section
+before Flan-T5 rather than feeding the whole document at once.
+
+### Demographic invariance (V2)
+
+20 groups, 6 age/sex variants each (`data/synthetic/invariance.jsonl`, `make
+synthetic-eval-invariance`). Predicted *medications* are identical across every variant in 20/20
+groups. Predicted *attributes* (route/frequency, on medications correctly found in every variant)
+differed in 2 of the 20 groups, with no age or sex pattern — one group dropped an extra attribute
+on a secondary medication in 4 of its 6 variants (34-male, 67-male, 81-female, 81-male — not a
+clean age or sex split), the other merged two fields into one in a single variant (67-female)
+only. Rules: 20/20 fully consistent — a static lexicon match has no generative step for the
+demographic sentence to perturb.
 
 ## Defect fixed: the held-out exclusion never excluded anything
 
