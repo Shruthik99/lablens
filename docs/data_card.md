@@ -283,6 +283,18 @@ datasets.
     narrow and deliberately unrepresentative. It is excluded from the synthetic
     data-quality frame for that reason (as `invariance.jsonl` already is), and a score on
     it describes the handful of phenomena it was built from, nothing wider.
+  - **A perfect held-out abbreviation score here is not a generalization claim, by
+    construction.** The pool's abbreviation surfaces, dose pairings, and negative phrases are
+    a small closed set (23 distinct drug surfaces: 17 abbreviations from
+    `synthetic_templates.ABBREVIATION_POOL` plus 6 full-name inhaled-route drugs every document
+    also carries) shared by the training 30 and held-out 20 documents alike (confirmed:
+    0 document/near-duplicate overlap between them, but 100%/94%/100% surface/dose/negative
+    overlap) — so a high score reflects recombining known surfaces across new document
+    layouts, not recognizing an abbreviation never seen in training. V3 scored 1.000/1.000
+    on this slice with no corresponding, consistent improvement on real ADE-dev abbreviations
+    across two seeds. See
+    [`docs/decisions/0002-v3-synthetic-abbreviation-audit.md`](decisions/0002-v3-synthetic-abbreviation-audit.md)
+    for the full audit and [`docs/bias.md`](bias.md) for the real-data comparison table.
 
 ## Planned, not yet used
 
