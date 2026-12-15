@@ -27,20 +27,37 @@ its abbreviation, which a static lookup table cannot do but a model plausibly ca
 below, which reconstructs that failure mode with a controlled stub over the real corpus
 and recovers a genuine, reproducible gap.
 
-Scoring is instead done PER LINE. Every extractor in this project sets a predicted
-Medication's start/end to its containing line's bounds (extract_rules.py by
-construction; extract_t5.py/extract_llm.py via grounding.find_evidence_line, which
-returns the whole line too), and every synthetic gold medication carries its own
-`line_span`. Grouping both gold and predicted mentions by line and reusing
-ade_eval.score_sentence's identity-based matching (the same drugs_match used
-everywhere else in this project, never a new matching rule) gives recall/precision
-attributed to the mention that earned it.
+Scoring is instead done PER MENTION, matched by **span containment**: a predicted
+mention counts for a gold mention if one span is contained within the other (plus
+ade_eval.drugs_match identity) -- not exact line_span equality. This replaced an exact
+line_span-equality matcher (PR-3) after Phase 4 cascade/union validation found it
+undercounted recall and precision for a reason unrelated to extraction quality: every
+non-chunked extractor (extract_rules.py by construction; extract_t5.py/extract_llm.py
+via grounding.find_evidence_line) sets a predicted Medication's start/end to its
+containing physical line's bounds, matching gold's own `line_span` exactly -- but a
+*chunked* extractor (extract_cascade.py's cascade/union modes) runs rules/T5 per chunk,
+and sectioning.chunk_document sentence-splits prose within a physical line, so a chunk
+-- and the span extracted from it -- can be narrower than the whole line even when it
+names the right drug. Exact equality scored that as a miss; containment scores it
+correctly. This is a measurement fix found on dev data and applied uniformly, not a
+chunked-extractor-only special case: rescoring confirmed the change is a no-op for
+every non-chunked extractor (predicted span already equals gold's line_span exactly,
+so containment and equality agree), while cascade/union's measured synthetic recall
+moved from 0.952 to 1.000 under the fix alone, revealing the entire prior gap was this
+artifact, not a real miss.
 
-A predicted mention on a line with no gold medication at all (an allergy, the
-full-name restatement, any other non_prescriptions line) is scored purely as a false
-positive: synthetic documents label every drug mention by construction, so -- unlike
-glaucoma's "this dataset doesn't label everything" caveat -- precision here is a real
-measure, not scope-limited.
+Precision is counted the same way recall is: per raw predicted mention, not deduplicated
+to distinct drug names first. An earlier document-level name-dedup variant of this fix
+was inconsistent with how recall already counts raw gold mentions (never deduplicated),
+so that asymmetry was dropped along with the equality-matching bug -- a prediction is a
+false positive unless containment+identity finds it a gold mention, full stop, whether
+or not another prediction elsewhere in the document shares its drug name.
+
+A predicted mention with no containment+identity match to any gold medication (an
+allergy, the full-name restatement, any other non_prescriptions line, or simply no
+nearby gold mention at all) is scored purely as a false positive: synthetic documents
+label every drug mention by construction, so -- unlike glaucoma's "this dataset doesn't
+label everything" caveat -- precision here is a real measure, not scope-limited.
 
 The per-document result dicts this module returns use the same key names
 ade_eval.py/glaucoma_eval.py do (recall_hits/recall_total/precision_hits/
@@ -94,45 +111,64 @@ _INVARIANCE_FIELDS = (
     "setting",
 )
 
-# What score_document sums per line; dose_hits/dose_total from ade_eval.score_sentence's
-# return are deliberately not among these and are dropped -- dose accuracy on synthetic
-# documents is out of scope here (no synthetic family's gold data has been reviewed for it).
-_RECALL_PRECISION_KEYS = ("recall_hits", "recall_total", "precision_hits", "precision_total")
+
+def _contains(outer_start: int, outer_end: int, inner_start: int, inner_end: int) -> bool:
+    return outer_start <= inner_start and inner_end <= outer_end
 
 
-def _group_by_line(
-    gold_medications: list[dict[str, Any]], predicted: list[Medication]
-) -> dict[tuple[int, int], tuple[list[str], list[Medication]]]:
-    """Every line carrying a gold medication, a predicted medication, or both, mapped to
-    (gold drug names on that line, predicted Medications anchored to that line)."""
-    gold_by_line: dict[tuple[int, int], list[str]] = defaultdict(list)
-    pred_by_line: dict[tuple[int, int], list[Medication]] = defaultdict(list)
-    for med in gold_medications:
-        gold_by_line[tuple(med["line_span"])].append(med["drug"])
-    for pred in predicted:
-        pred_by_line[(pred.start, pred.end)].append(pred)
-
-    lines = set(gold_by_line) | set(pred_by_line)
-    return {line: (gold_by_line.get(line, []), pred_by_line.get(line, [])) for line in lines}
+def _span_containment_match(pred: Medication, gold_line_span: tuple[int, int] | list[int]) -> bool:
+    """True if `pred`'s span and the gold mention's line_span contain one another -- a
+    chunked extractor's span is typically narrower than its gold physical line (the common
+    case this replaces exact equality for); a merged multi-line chunk (e.g. a taper
+    continuation, see sectioning.chunk_document) can instead be wider than one gold line, so
+    both directions are checked, not just "predicted within gold"."""
+    gold_start, gold_end = gold_line_span
+    return _contains(gold_start, gold_end, pred.start, pred.end) or _contains(
+        pred.start, pred.end, gold_start, gold_end
+    )
 
 
 def score_document(record: dict[str, Any], predicted: list[Medication]) -> dict[str, int]:
-    """Per-mention recall/precision for one synthetic document.
+    """Per-mention recall/precision for one synthetic document, matched by span containment
+    and ade_eval.drugs_match identity -- see the module docstring for why this replaced
+    exact line_span equality (a measurement fix found on dev, applied to every extractor
+    uniformly, not just chunked ones).
 
-    Each gold medication (and each prediction) is attributed to its own line rather than
-    to the document as a whole. Reuses ade_eval.score_sentence's identity matching
-    (drugs_match) per line, then sums the per-line counts -- the same matching rule as
-    every other evaluation in this project, scoped to the unit a synthetic document's gold
-    labels are actually anchored to. A line with gold medications but no matching
-    prediction contributes misses; a line with predictions but no gold medication (e.g. a
-    non_prescriptions line) contributes pure false positives.
+    Recall: for every gold medication, hit if some prediction's span contains or is
+    contained by its line_span and names the same drug. Precision: for every raw predicted
+    mention (not deduplicated by drug name -- the same convention recall already uses for
+    gold mentions), hit if it has a containment+identity match to some gold medication
+    anywhere in the document. A prediction matching nothing (an allergy, the full-name
+    restatement, any other non_prescriptions line, or no nearby gold mention at all) is a
+    pure false positive.
     """
-    totals = dict.fromkeys(_RECALL_PRECISION_KEYS, 0)
-    for gold_names, preds_on_line in _group_by_line(record["medications"], predicted).values():
-        line_result = ade_eval.score_sentence({"drugs": gold_names, "dosages": []}, preds_on_line)
-        for key in totals:
-            totals[key] += line_result[key]
-    return totals
+    gold_meds = record["medications"]
+
+    recall_hits = sum(
+        1
+        for gold in gold_meds
+        if any(
+            _span_containment_match(pred, gold["line_span"])
+            and ade_eval.drugs_match(pred.drug, gold["drug"])
+            for pred in predicted
+        )
+    )
+    precision_hits = sum(
+        1
+        for pred in predicted
+        if any(
+            _span_containment_match(pred, gold["line_span"])
+            and ade_eval.drugs_match(pred.drug, gold["drug"])
+            for gold in gold_meds
+        )
+    )
+
+    return {
+        "recall_hits": recall_hits,
+        "recall_total": len(gold_meds),
+        "precision_hits": precision_hits,
+        "precision_total": len(predicted),
+    }
 
 
 def evaluate_documents(
@@ -250,17 +286,21 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     )
     parser.add_argument(
         "--eval-set",
-        choices=["held_out", "abbreviation", "invariance"],
+        choices=["held_out", "abbreviation", "invariance", "train_dev"],
         required=True,
         help=(
             "held_out: the layout-held-out set (documents_test.jsonl). abbreviation: the "
             "documents_abbrev.jsonl slice after --n-abbrev-train, never seen in V3 "
             "training. invariance: the demographic-invariance robustness check "
-            "(invariance.jsonl) -- no run record, no comparison."
+            "(invariance.jsonl) -- no run record, no comparison. train_dev: the "
+            "TRAIN_FAMILIES document set (documents_train.jsonl) -- development data only, "
+            "never the layout-held-out or any frozen split; see extract_cascade_eval.py."
         ),
     )
     parser.add_argument("--synthetic-dir", type=Path, default=DEFAULT_SYNTHETIC_DIR)
-    parser.add_argument("--extractor", choices=["rules", "llm", "t5"], default="rules")
+    parser.add_argument(
+        "--extractor", choices=["rules", "llm", "t5", "cascade", "union"], default="rules"
+    )
     parser.add_argument(
         "--model", default="qwen3:4b", help="Ollama model to use when --extractor=llm."
     )
@@ -326,6 +366,8 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
 
     if args.eval_set == "held_out":
         records = _load_jsonl(args.synthetic_dir / "documents_test.jsonl")
+    elif args.eval_set == "train_dev":
+        records = _load_jsonl(args.synthetic_dir / "documents_train.jsonl")
     else:
         all_abbrev_records = _load_jsonl(args.synthetic_dir / "documents_abbrev.jsonl")
         records = all_abbrev_records[args.n_abbrev_train :]

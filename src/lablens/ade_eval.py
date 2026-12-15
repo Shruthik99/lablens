@@ -32,7 +32,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from lablens import extract_llm, extract_rules, extract_t5
+from lablens import extract_cascade, extract_llm, extract_rules, extract_t5
 from lablens.ade_data import load_sentences, load_split
 from lablens.evaluate import _git_commit, _sha256_file
 from lablens.grounding import GroundingStats, normalize
@@ -244,6 +244,19 @@ def build_extract_fn(
     if extractor == "t5":
         stats = GroundingStats()
         return partial(extract_t5.extract, model_dir=model_dir, stats=stats), stats
+    if extractor in ("cascade", "union"):
+        stats = GroundingStats()
+        extract_rules.warm_lexicon_cache(lexicon_mode)
+        return (
+            partial(
+                extract_cascade.extract,
+                mode=extractor,
+                model_dir=model_dir,
+                rules_mode=lexicon_mode,
+                stats=stats,
+            ),
+            stats,
+        )
     extract_rules.warm_lexicon_cache(lexicon_mode)
     return partial(extract_rules.extract, mode=lexicon_mode), None
 
@@ -537,7 +550,9 @@ def _sample_arg_type(value: str) -> str:
 
 def main(argv: list[str] | None = None) -> dict[str, Any]:
     parser = argparse.ArgumentParser(description="Evaluate an extractor against ADE Corpus v2.")
-    parser.add_argument("--extractor", choices=["rules", "llm", "t5"], default="rules")
+    parser.add_argument(
+        "--extractor", choices=["rules", "llm", "t5", "cascade", "union"], default="rules"
+    )
     parser.add_argument(
         "--sample",
         type=_sample_arg_type,
