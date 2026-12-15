@@ -275,16 +275,122 @@ only extractor that read them -- is **future work, not built**.
 The gated cascade is a **design proposal, not a measured result**. Phase 3 never ran two
 extractors jointly, so the cascade's precision is unknown.
 
-Before the default is fixed, compare on **ADE dev** (854 sentences) and the **synthetic dev
-documents**: (a) rules only, (b) gated cascade, (c) full union of rules and T5. Report recall,
-precision, F1 and per-document latency for each. The acceptance rule is written down before the
-numbers are read: **adopt the cascade over rules-only if recall improves and precision is not
-clearly worse; adopt the union over the cascade only if it adds recall without a precision loss
-and within the latency budget.** Frozen sets (ADE test, glaucoma) stay report-only -- see
-[docs/decisions/README.md](decisions/README.md), "Frozen test sets".
+Before the default is fixed, compare on **ADE dev** (854 sentences) and the **synthetic
+train_dev documents** (`data/synthetic/documents_train.jsonl`, TRAIN_FAMILIES only): (a)
+rules only, (b) gated cascade, (c) full union of rules and T5. Report recall, precision, F1
+and per-document latency for each.
+
+**The adoption decision is made on ADE dev only.** The acceptance rule is written down
+before the numbers are read: **adopt the cascade over rules-only if recall improves and
+precision is not clearly worse; adopt the union over the cascade only if it adds recall
+without a precision loss and within the latency budget.** Frozen sets (ADE test, glaucoma)
+stay report-only -- see [docs/decisions/README.md](decisions/README.md), "Frozen test sets".
+
+**Synthetic train_dev is a guard, not a second recall test.** Rules-only already scores
+1.000 recall there by construction -- the same circularity already noted for the held-out
+layout set in the Limitations section below (these documents are generated against the same
+lexicon the rules extractor matches on), so "recall improves" cannot be evaluated on this
+set at all: there is no headroom above rules' own ceiling for a candidate to improve on, and
+rules only "wins" on it because the documents were built to cooperate with the lexicon
+rules reads, not because that reflects extraction quality. Before adopting a candidate, three
+things must hold on synthetic train_dev instead, none of them a recall comparison:
+precision is not clearly worse (same paired-bootstrap test as ADE dev); the candidate
+introduces no new `non_prescriptions` leaks (its total leaked count, summed across
+`non_prescriptions` kinds, must not exceed the baseline it is compared against -- cascade
+vs. rules-only, union vs. cascade); and status accuracy (action/setting exactness) is
+reported, since ADE carries no action/setting gold to check this against at all. Status
+accuracy has no prior baseline to be "not worse than" -- this is the first time any
+extractor populates `Medication.action`/`.setting` -- so it is reported for the reader's
+judgment rather than auto-gated by a pre-registered threshold; the two comparable guards
+(precision, leak count) do get an automatic PASS/FAIL.
 
 Tooling exists: `--run-label` on `ade_eval` and `synthetic_eval`, with `ade_compare_runs.py` for
 paired-bootstrap CIs between runs.
+
+**Latency budget for the union-over-cascade comparison, pre-registered before the run: 5
+seconds average per document, extraction only.** This is deliberately not the ~30 s
+end-to-end estimate in §10, which is dominated by generation rather than extraction --
+comparing the cascade's extraction latency against a generation-inclusive budget would not
+be a fair test. Union is adopted over the cascade only if it adds recall without a precision
+loss *and* stays within this budget.
+
+### Phase 4 validation: result (ADE dev)
+
+The comparison ran. **Cascade is adopted over rules-only**, per the rule above. **Union is
+rejected**: vs. the cascade, union moved recall +0.136 but precision -0.016, and the
+pre-registered rule requires precision not be clearly worse -- it was, so union does not
+clear the bar despite the recall gain. The gate stays rules-first with T5 filling only
+context-bearing gaps; running T5 unconditionally on every chunk is not adopted.
+
+Most of the recall union would have added, cascade does not reach, for the reason already
+recorded above as a known limitation: cascade only runs T5 on a chunk where rules found
+*zero* medications, so a second drug in a chunk where rules already found one stays missed
+either way -- union's only structural advantage over cascade is exactly that case, and it
+is also where union's own extra false positives come from, which is consistent with a
+recall gain paired with a precision loss rather than a clean win.
+
+One option that was not evaluated here: showing a T5-only (low-confidence) finding to a
+reader flagged "please verify" rather than merging it silently, so union's extra recall
+could be offered without union's precision cost being paid silently by the system. This is
+**future work, not built**, and would need its own pre-registered test (does a flagged
+display actually change what a reader trusts, not just what the system reports) rather than
+being folded into this comparison's acceptance rule.
+
+### Phase 4 validation: result (synthetic train_dev guard)
+
+Running the comparison surfaced a real measurement bug, found and fixed on dev data before
+being reported here -- not a retuning of the design, the gate, or either acceptance rule,
+which are unchanged from above. `synthetic_eval.score_document` matched a predicted mention
+to a gold one by **exact `line_span` equality**. That is correct for every non-chunked
+extractor (rules, T5, LLM run directly on the whole document, so a predicted span already
+equals its containing physical line exactly) but wrong for the cascade/union pipelines,
+which run `extract_rules`/`extract_t5` **per chunk** -- and `sectioning.chunk_document`
+sentence-splits prose within one physical line, so a chunk's span (and the span extracted
+from it) can be narrower than the gold line it correctly names. Exact equality scored that
+as a miss. Rescoring synthetic train_dev by **span containment** instead (a predicted span
+within its gold line, or vice versa) moved cascade's measured recall from 0.952 to **1.000**
+and precision from 0.950 to **0.998** -- the entire prior gap was this artifact, not a real
+extraction difference; rules (never chunked) was unchanged (1.000/0.988 either way), which
+is the expected control. Containment matching is now `score_document`'s only matcher, used
+uniformly for every extractor and every eval-set, not a chunked-only special case; precision
+is counted the same way recall already was (every raw predicted mention checked against
+gold, not deduplicated to distinct names first -- an earlier draft of this fix deduplicated
+by document and was dropped for being inconsistent with recall's own counting).
+
+With the fix in place, the guard for **cascade vs. rules-only** on synthetic train_dev
+**passes**: precision diff +0.010, 95% CI [+0.004, +0.016] (not clearly worse -- clearly
+better, in fact), and leak count 0 vs. a rules-only baseline of 18 (all `kind="allergy"`,
+since the rules extractor has no section awareness and matches an allergy-list line like any
+other -- cascade's allergy-chunk exclusion is a real, measured win here, not only a
+theoretical one). Recall is not part of this guard (see above: rules already scores 1.000 by
+construction, so there is no headroom for a recall comparison on this set). Union was not
+re-run against this guard -- it is already rejected by the ADE dev rule, which decides
+adoption, and this guard does not reopen that.
+
+### Phase 4 validation: result (status accuracy)
+
+Two of the three section -> setting gaps found during this investigation were fixed:
+`DISCHARGE_MEDICATIONS`, `START`, `STOP`, and `CONTINUE` now all map to `Setting.AT_DISCHARGE`
+(header-driven -- the header itself is the evidence a medication belongs to this discharge's
+instructions; see `extract_cascade.py`'s `_SETTING_BY_SECTION`and its Limitations entry
+above). Re-measured on synthetic train_dev: **setting accuracy 0.738** (1,067/1,446), up from
+the pre-fix number implied by `home_medications` being the only populated entry (394/1,446,
+~0.27). By section: `home_medications` 394/394, `discharge_medications` 302/302, `continue`
+331/331, `stop` 40/40 -- every section the new table claims to cover now matches gold
+exactly. **Action accuracy is unchanged at 0.607** (371/611) -- decision 2 deliberately did
+not touch `_ACTION_BY_SECTION`.
+
+The remaining gap in both metrics is exactly the two cases flagged as future work, not new
+findings: `other` (0/184 action, 0/309 setting) and `unmatched_chunk` (0/56 action, 0/70
+setting) are gold mentions whose status was stated inline in running prose with no header of
+its own (sectioning's status-keyword detection is header-only by design) or whose line could
+not be attributed to a single chunk at all (the same chunking-granularity effect fixed above
+for recall/precision, here preventing even a section determination). `decrease` (0/40
+action) has no corresponding section to map from at all -- a taper step is a dosing sequence
+within one block, not a separate header. None of these were addressed, per decision: a
+default "at_discharge unless home/allergies" rule was considered and explicitly **not**
+added, since a real document can mention an inpatient-only medication under no header at all,
+and `UNKNOWN` is the honest answer there, not a guess.
 
 ## 7. Normalization
 
@@ -689,14 +795,38 @@ hyperparameter search, gold labeling of the 25 held-out notes.
 - **Every cost and latency figure beyond the measured table in §10 is an estimate**, derived from
   per-sentence benchmarks on evaluation corpora, not from a deployment or from real discharge
   documents. Generation latency on CPU has not been measured at all.
-- **`Medication.action` and `Medication.setting` are declared but never populated.** No extractor
-  sets them; every record carries `UNKNOWN`. Medication status (continue/start/stop) is therefore
-  not extracted today -- F3 lists the six fields that are. Phase 4 work.
+- **`Medication.action` and `Medication.setting` are populated only by the new cascade pipeline's
+  section mapping (`extract_cascade.py`), not by `extract_rules`/`extract_t5` directly.** A chunk's
+  section maps to `START`/`STOP`/`NO_CHANGE` action; `START`/`STOP`/`CONTINUE`/
+  `DISCHARGE_MEDICATIONS`/`HOME_MEDICATIONS` map to `AT_DISCHARGE`/`BEFORE_ADMISSION` setting
+  (header-driven -- the header itself is the evidence, not a fallback rule). `PLAN`/`OTHER` stay
+  `UNKNOWN` deliberately: a real document can mention an inpatient-only medication under neither
+  header, and guessing would be wrong, not just unproven. Two known gaps the table cannot reach:
+  a dose-reduction ("decrease") step has no corresponding section at all (`Action.DECREASE` exists
+  in the schema but nothing produces it, since a taper is a sequence within one block, not a
+  separate header per step); and a stop/continue stated inline in running prose, with no header of
+  its own, is never picked up (`sectioning.chunk_document`'s status-keyword detection is
+  header-only by design). Both are future work, not fixed here.
+- **The cascade and union pipelines only fill a chunk's *first* missing medication, not a second
+  one.** T5 runs on a chunk only where rules found zero medications (cascade) or contributes only
+  entries rules didn't already find (union, after dedup). Neither mode re-checks a chunk where rules
+  already found one drug for a second one rules missed in that same chunk -- a known gap, not fixed
+  in Phase 4.
+- **The cascade/union pipelines run `extract_rules` per chunk, not per document, so a predicted span
+  can be narrower than a physical source line.** `sectioning.chunk_document` sentence-splits prose, so
+  a single physical line with two sentences becomes two chunks; `extract_rules.extract` on either
+  chunk alone grounds to that chunk's own bounds, not the full line. This was flagged as a measurement
+  risk for `synthetic_eval.score_document`'s exact-line-span matcher and confirmed real (see below,
+  "Phase 4 validation: result (synthetic train_dev guard)"); `score_document` now matches by span
+  containment instead, so this is no longer a live scoring gap -- the underlying span-narrowing fact
+  above still holds, it just no longer costs cascade/union a mismeasured score.
 - **No brand -> generic mapping exists** (§7). A brand name and its generic are unrelated records
   today.
-- **Rules' 1.000 recall on synthetic held-out layouts is not evidence of a hard test** -- those
-  documents are generated against the same lexicon the extractor matches on. It is circular by
-  construction and must not be read as a serving-quality signal.
+- **Rules' 1.000 recall on synthetic held-out layouts (and on synthetic train_dev) is not
+  evidence of a hard test** -- those documents are generated against the same lexicon the
+  extractor matches on. It is circular by construction and must not be read as a
+  serving-quality signal; this is why §6's Phase 4 validation does not treat synthetic
+  train_dev as a recall test for the cascade/union adoption decision either.
 - **The glaucoma result is out-of-domain and partly development-informed**: V3's ophthalmic
   templates were written after reviewing glaucoma failures ([README](../README.md)).
 - **No multilingual extraction has been measured.** §14 is a readiness design; the attribute

@@ -1,4 +1,4 @@
-.PHONY: setup lint test mix-t5 build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dev-eval ade-dev-t5 ade-compare-dev-ablation ade-eval-final-rules ade-eval-final-t5 ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-eval-final-rules glaucoma-eval-final-t5 glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap synthetic-abbrev-check synthetic-eval-held-out synthetic-eval-abbreviation synthetic-eval-invariance
+.PHONY: setup lint test mix-t5 build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dev-eval ade-dev-t5 ade-compare-dev-ablation ade-eval-final-rules ade-eval-final-t5 ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-eval-final-rules glaucoma-eval-final-t5 glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap synthetic-abbrev-check synthetic-eval-held-out synthetic-eval-abbreviation synthetic-eval-invariance cascade-eval-dev cascade-eval-synthetic-dev cascade-compare-dev
 
 setup:
 	python -m pip install --upgrade pip
@@ -281,6 +281,27 @@ synthetic-eval-abbreviation:
 # no run record (see synthetic_eval.check_invariance).
 synthetic-eval-invariance:
 	python -m lablens.synthetic_eval --eval-set invariance --extractor t5 --model-dir models/flan-t5-v2-s42
+
+# Phase 4 cascade/union validation, development data only -- never TEST_FAMILIES or any
+# frozen/held-out split (docs/architecture.md section 6, "Phase 4 validation
+# (pre-registered)"). MODE=rules|cascade|union.
+# Usage: make cascade-eval-dev MODE=cascade MODEL=models/flan-t5-v2-s42 LABEL=cascade_v2
+cascade-eval-dev:
+	python -m lablens.ade_eval --extractor $(MODE) --model-dir $(MODEL) --sample full --split dev --run-label $(LABEL)
+
+# Synthetic train-family (never held-out) dev run, same comparison.
+# Usage: make cascade-eval-synthetic-dev MODE=cascade MODEL=models/flan-t5-v2-s42 LABEL=cascade_v2
+cascade-eval-synthetic-dev:
+	python -m lablens.synthetic_eval --eval-set train_dev --extractor $(MODE) $(if $(MODEL),--model-dir $(MODEL)) $(if $(LABEL),--run-label $(LABEL))
+
+# Three-way rules/cascade/union comparison. ADE dev decides adoption (the two pre-registered
+# acceptance rules); synthetic train-family documents are a guard only, not a recall test --
+# rules already scores 1.000 recall there by construction (see docs/architecture.md section
+# 6). Latency budget defaults to the pre-registered 5 s/document (extraction only); override
+# with BUDGET= only to explore, never to pass a failing run.
+# Usage: make cascade-compare-dev MODEL=models/flan-t5-v2-s42
+cascade-compare-dev:
+	python -m lablens.extract_cascade_eval --model-dir $(MODEL) --latency-budget-seconds $(or $(BUDGET),5.0)
 
 data-quality:
 	python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade \

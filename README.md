@@ -161,8 +161,13 @@ reviewing glaucoma failures.
 | | recall | precision |
 |---|---|---|
 | rules | 1.000 | 0.987 |
-| V2 | 0.235 | 0.856 |
-| V3 | 0.258 | 0.994 |
+| V2 | 0.235 | 0.902 |
+| V3 | 0.258 | 0.996 |
+
+(Precision re-scored after a Phase 4 fix to `synthetic_eval.score_document`: matching is now by
+span containment and precision counts raw predicted mentions rather than names deduplicated per
+line, which moved V2/V3 precision up — recall and every number below are unchanged; see
+[docs/architecture.md](docs/architecture.md) section 6.)
 
 Rules' 1.000 is expected — it's the same lexicon these documents were generated against, not
 evidence of a hard test. Recall collapses with document complexity for both T5 checkpoints: by

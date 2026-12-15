@@ -1,4 +1,5 @@
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, model_validator
 
@@ -41,6 +42,10 @@ class Medication(BaseModel):
     # provenance signal the rules extractor records for every match, used only by callers
     # that want to be more conservative than extract() itself (e.g. weak-label training data).
     has_context: bool = False
+    # "low" only for a medication found solely by Flan-T5 in extract_cascade.py's pipeline
+    # (cascade mode: every T5 result; union mode: a T5 result that didn't duplicate a rules
+    # result). Not scored: a provenance signal for display, like has_context.
+    confidence: Literal["normal", "low"] = "normal"
     evidence: str
     start: int
     end: int
