@@ -143,11 +143,16 @@ def build_rows(
     return [rows[name] for name in sorted(rows)]
 
 
-def format_tsv(rows: list[dict[str, str]]) -> str:
-    """Render rows as a TSV string with a header line."""
-    lines = ["\t".join(COLUMNS)]
+def format_tsv(rows: list[dict[str, str]], columns: tuple[str, ...] = COLUMNS) -> str:
+    """Render rows as a TSV string with a header line.
+
+    `columns` defaults to this module's lexicon COLUMNS; lablens.rxnorm_brands passes its own
+    so the brand->generic table reuses this writer's determinism rules rather than copying
+    them.
+    """
+    lines = ["\t".join(columns)]
     for row in rows:
-        values = [row[column] for column in COLUMNS]
+        values = [row[column] for column in columns]
         for value in values:
             if "\t" in value or "\n" in value:
                 raise ValueError(f"value contains a tab or newline: {value!r}")
@@ -155,11 +160,11 @@ def format_tsv(rows: list[dict[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_tsv(path: Path, rows: list[dict[str, str]]) -> None:
+def write_tsv(path: Path, rows: list[dict[str, str]], columns: tuple[str, ...] = COLUMNS) -> None:
     """Write LF-only, UTF-8 TSV so the same input hashes identically on every OS."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(format_tsv(rows))
+        f.write(format_tsv(rows, columns))
 
 
 def _report(rows: list[dict[str, str]], handwritten: list[str], ambiguous: list[str]) -> None:

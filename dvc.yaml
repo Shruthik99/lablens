@@ -143,6 +143,30 @@ stages:
       - reports/t5_mix_report.json:
           cache: false
 
+  # Trusted reference corpus for plain-language explanations. Deliberately NOT a dependency
+  # of validate/data_quality: it is a reference vocabulary, not training or evaluation data,
+  # and it has no gold labels to validate against. Rebuilds only when its own code, the
+  # lexicon it is built around, or the pinned MedQuAD revision changes.
+  reference_corpus:
+    cmd: >-
+      python -m lablens.reference_corpus --out data/reference
+      --medquad-revision ${hf_revisions.medquad}
+      --report reports/reference_corpus_report.json
+    deps:
+      - src/lablens/reference_corpus.py
+      - src/lablens/retrieval.py
+      - src/lablens/rxnorm_brands.py
+      - src/lablens/resources/rxnorm_lexicon.tsv
+    params:
+      - hf_revisions.medquad
+    outs:
+      - data/reference/passages.jsonl
+      - data/reference/bm25_index.json
+      - data/reference/medlineplus_links.tsv
+    metrics:
+      - reports/reference_corpus_report.json:
+          cache: false
+
   validate:
     cmd: >-
       python -m lablens.validate_data --t5-dir data/t5 --mixed-t5-dir data/t5-mixed

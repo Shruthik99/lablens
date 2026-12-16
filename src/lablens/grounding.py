@@ -58,3 +58,22 @@ def ground_value(
     if stats is not None:
         stats.ungrounded_values += 1
     return None
+
+
+def is_number_grounded(value: str, evidence: str) -> bool:
+    """True if a numeric claim appears in evidence as a whole quantity.
+
+    A stricter sibling of `ground_value`, needed because that function's trailing guard is
+    `(?!\\d)` rather than `(?![\\d.])`: searching it for "5" in "take 5.5 mg" *matches*, since
+    the character after "5" is "." and the leading guard passes at the start of the token.
+    That has never affected extraction -- `ground_value` is only ever called with whole
+    phrases like "5 mg", which cannot land inside a decimal that way -- so it is left exactly
+    as it is. Changing it would alter extractor behaviour and move frozen-set scores
+    (docs/decisions/README.md, "Frozen test sets").
+
+    This function is for bare numeric claims pulled out of generated prose, where the decimal
+    case is reachable, and it guards both sides: "5" is not grounded by "5.5", and "0.5" is
+    not grounded by "10.5".
+    """
+    pattern = r"(?<![0-9.])" + re.escape(normalize(value)) + r"(?!\.?\d)"
+    return re.search(pattern, normalize(evidence)) is not None

@@ -18,8 +18,11 @@ MLflow run records (`mlflow.db`), not estimated. Numbers that are not measured a
 | FastAPI service: `GET /`, `GET /health`, `POST /extract` | **Built** -- rules extractor only |
 | Single-page HTML UI (`src/lablens/static/index.html`) | **Built** -- one textarea, one table |
 | Evaluation harness, bias slicing, DVC/Airflow pipeline | **Built** |
-| Upload, PDF, OCR, sectioning, chunking | **Not built** |
-| Explanations, discharge summary, Q&A, RAG, router | **Not built** |
+| Upload, PDF, OCR | **Not built** |
+| Sectioning, chunking, gated cascade extraction | **Built** (#47, #48) |
+| Reference corpus + BM25 retrieval, brand→generic map | **Built** -- library and build scripts only |
+| Explanations, discharge summary | **Built** -- library and dev-only eval; not served by the API |
+| Q&A, RAG router | **Not built** |
 | React UI, background processing, caching, observability | **Not built** |
 
 The current API is 45 lines (`src/lablens/api.py`). It has no auth, no database, no job queue, no
@@ -598,6 +601,113 @@ is not estimated here because no GPU latency has been measured for serving.
 
 Every figure in this section after "Measured" is an estimate. None has been validated against a
 deployment, because there is no deployment.
+
+## 10b. Explanations and the discharge summary (Phase 4)
+
+**Built as libraries, not served.** `explanations.py`, `summary.py`, `faithfulness.py`,
+`retrieval.py` and `reference_corpus.py` exist and are tested; `api.py` is unchanged and still
+exposes only `/extract`. Wiring `/explain` and `/summary` is separate work.
+
+### The division of labour
+
+**The model never writes a patient-specific fact.** Dose, strength, route, frequency, duration
+and status are rendered by `explanations.render_facts` directly from the `Medication` record —
+values the trust layer already grounded in the document at extraction time. A field the
+document does not state renders as "your document doesn't say", never filled in. A
+`confidence == "low"` record (found only by Flan-T5) carries a "please verify" line.
+
+**The model writes one thing: what a drug generally is**, from a retrieved reference passage,
+and only on one of two paths:
+
+| Path | When | Model call |
+|---|---|---|
+| Template | The only passage available is an RxClass class fact | **No** — the sentence is assembled at corpus-build time |
+| Model | A MedQuAD or MeSH passage is available | Yes — rephrased into at most two sentences |
+
+The template path exists because a pharmacologic class name needs no rephrasing, and routing
+it through an LLM would add a hallucination surface for nothing. The eval reports the split.
+
+### Reference corpus
+
+Three sources, all previously licence-checked: MedQuAD (CC BY 4.0, cited), MeSH scope notes
+(exact descriptor match only — prefix matching resolved "catheter" to "Catheter Ablation" in
+Phase 1 inspection), and RxClass EPC/PE classes. MedlinePlus contributes **URLs only**; its
+monographs are never fetched, stored or quoted.
+
+**Retrieval eligibility is a grounding rule, not a tuned score.** A passage is eligible only
+if it literally names the drug being explained, checked once at build time
+(`reference_corpus.subject_terms_for`) and looked up by inverted index at query time. BM25
+only *ranks* among eligible passages. This is deliberate: a grounding criterion has no
+threshold to overfit, which is the same reason the rest of this project pre-registers its
+thresholds.
+
+A new committed resource, `resources/rxnorm_brand_to_generic.tsv`, maps the lexicon's BN rows
+to their ingredients — **one row per (brand, ingredient) pair**, so a combination brand keeps
+all of them. It is read for retrieval and for a "Lipitor (atorvastatin)" display gloss only.
+It is **not** wired into `ade_eval.drugs_match`; §7's brand/generic gap stays open on purpose,
+because closing it there would move frozen-set scores.
+
+### The faithfulness gate
+
+Every model-written sentence must have each of its numbers and drug names appear literally in
+that text's **allowed source** before a reader sees it. One failure rejects the whole text —
+100%, no partial credit — and the caller abstains with a MedlinePlus link, or falls back to a
+template fact when one exists.
+
+The allowed source is narrower than "the document or the passage": for a general description
+it is the cited passage and that drug's own names, **never the patient's document**. If the
+document counted, "the usual dose is 25 mg" would pass whenever the reader's own paperwork
+said 25 mg — a patient value laundered into a general claim, which §8 forbids in exactly that
+direction. For the summary intro the allowed source is the count lines handed to the model.
+
+Numbers are enumerated with `extract_rules`' own number pattern and carry their unit, so a
+mg→mcg swap cannot pass; frequency phrases are matched by `_FREQUENCY_RE`, which is why no
+word-numeral detector is needed. Drug names are enumerated with the project's own lexicon via
+`_find_drugs`, in ungated `with_brands` mode — the context gate would skip exactly the
+ambiguous names most likely to be wrong.
+
+### Pre-registered before the first evaluation run
+
+| Value | Setting |
+|---|---|
+| Faithfulness gate | 100%; any ungrounded number or drug name rejects the text |
+| Fallback on rejection | Template fact if available, else abstain with a MedlinePlus link |
+| Readability | Flesch–Kincaid grade 8, **reported, never enforced**, applied to the **drug-name-masked** score; the raw grade is reported alongside |
+| Retrieval relevance | Passage must name the drug; no score threshold. BM25 `k1=1.2`, `b=0.75`, `k=3`, relative score floor 0.5 |
+| Generation latency | 5 s average per explanation, CPU, reported PASS/FAIL |
+
+Readability is masked because drug names are long, polysyllabic and cannot be reworded
+without breaking grounding: an unmasked grade largely measures the drug's name. It is reported
+rather than enforced because readable output and accurate output are different axes
+([background.md](background.md)) and a hard gate would reject correct text.
+
+`explain_eval.py` runs on **synthetic TRAIN_FAMILIES documents** plus an ADE dev
+retrieval-coverage count, and reports: coverage, abstention rate by reason, the per-path split,
+faithfulness pass rate and causes, readability (raw and masked), group-assignment accuracy, and
+CPU latency. It reports and exits — no prompt, threshold or budget is adjusted from what it
+shows.
+
+### Known limitation: the gate checks tokens, not meaning
+
+A sentence can clear every check with all its numbers and drug names grounded and still state
+the wrong indication, or inject a polarity flip ("do not take with alcohol" → "take with
+alcohol"). Nothing in the gate verifies that a claim *follows from* its passage. This is the
+gate's central limitation, and it is why the manual audit's question is "does this sentence
+say only what the cited passage says?", answered per sampled sentence with counts reported
+(`make explain-audit` / `explain-audit-summarize`). An automated entailment check is future
+work and would need its own pre-registered test.
+
+Three more, carried forward rather than fixed:
+
+- **A drug name the lexicon does not hold cannot be enumerated, so it cannot be checked** —
+  the same `not_in_lexicon` blind spot [bias.md](bias.md) documents for extraction.
+- **The reader-facing status grouping inherits the measured action accuracy of 0.607** (§6),
+  so a large "your document doesn't say" group is expected. It is shown as a first-class
+  group rather than hidden, because hiding it would overstate what the system knows.
+- **MedQuAD is condition-centric**, and only 16,407 of its 47,441 rows carry an answer (the
+  MedlinePlus-sourced half is blanked for copyright). Per-drug coverage is therefore expected
+  to come mostly from RxClass. `explain_eval` reports coverage first for this reason: if it is
+  low, abstention dominates regardless of generation quality.
 
 ## 11. Observability (Phase 5)
 

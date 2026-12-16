@@ -1,4 +1,4 @@
-.PHONY: setup lint test mix-t5 build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dev-eval ade-dev-t5 ade-compare-dev-ablation ade-eval-final-rules ade-eval-final-t5 ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-eval-final-rules glaucoma-eval-final-t5 glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap synthetic-abbrev-check synthetic-eval-held-out synthetic-eval-abbreviation synthetic-eval-invariance cascade-eval-dev cascade-eval-synthetic-dev cascade-compare-dev
+.PHONY: setup lint test mix-t5 build-lexicon eval eval-track eval-llm eval-t5 eval-negatives eval-modes ade-data ade-eval ade-eval-llm ade-eval-t5 ade-eval-t5-full ade-eval-rules-300 ade-eval-t5-300 ade-false-positives ade-dev-eval ade-dev-t5 ade-compare-dev-ablation ade-eval-final-rules ade-eval-final-t5 ade-dose-eval ade-dose-false-positives ade-compare-runs ade-shingle-check glaucoma-eval glaucoma-eval-original glaucoma-eval-t5 glaucoma-eval-t5-original glaucoma-eval-300-rules glaucoma-eval-300-t5 glaucoma-eval-300-llm glaucoma-compare-runs glaucoma-eval-final-rules glaucoma-eval-final-t5 glaucoma-shingle-check glaucoma-audit glaucoma-audit-summarize glaucoma-audit-track mlflow-ui api up down logs pipeline data-push airflow-up airflow-down alert-test pipeline-gantt data-quality data-quality-baseline bias bias-demographics bias-audit bias-audit-summarize bias-audit-track bias-representation bias-slices bias-slices-track bias-mitigation synthetic-data synthetic-pool-overlap synthetic-abbrev-check synthetic-eval-held-out synthetic-eval-abbreviation synthetic-eval-invariance cascade-eval-dev cascade-eval-synthetic-dev cascade-compare-dev build-brand-map reference-corpus explain-eval explain-audit explain-audit-summarize
 
 setup:
 	python -m pip install --upgrade pip
@@ -14,6 +14,24 @@ test:
 
 build-lexicon:
 	python -m lablens.rxnorm
+
+# Brand -> generic (ingredient) map for the lexicon's BN rows, written to the committed
+# resources/rxnorm_brand_to_generic.tsv. One row per (brand, ingredient) pair, so a
+# combination brand resolves to all of its ingredients. ~5,100 RxNav requests, a few minutes.
+# Read for retrieval query expansion and a "Lipitor (atorvastatin)" display gloss ONLY --
+# never to rewrite Medication.drug, and never wired into ade_eval.drugs_match (that would
+# move frozen-set scores; see docs/bias.md). LIMIT= resolves only the first N, for a smoke test.
+build-brand-map:
+	python -m lablens.rxnorm_brands $(if $(LIMIT),--limit $(LIMIT),)
+
+# Trusted reference corpus + BM25 index under data/reference (MedQuAD, MeSH scope notes,
+# RxClass EPC/PE classes), plus a MedlinePlus links-only table. MedlinePlus monographs are
+# copyrighted and are never fetched or stored -- URLs only. Needs the `notebooks` or
+# `pipeline` extra for `datasets` (MedQuAD); skip that source with SKIP="--skip-medquad".
+# Usage: make reference-corpus
+#        make reference-corpus LIMIT=25 SKIP="--skip-medquad"
+reference-corpus:
+	python -m lablens.reference_corpus $(if $(LIMIT),--limit-ingredients $(LIMIT),) $(SKIP)
 
 eval:
 	python -m lablens.evaluate tests/fixtures/mini_eval.json
@@ -302,6 +320,26 @@ cascade-eval-synthetic-dev:
 # Usage: make cascade-compare-dev MODEL=models/flan-t5-v2-s42
 cascade-compare-dev:
 	python -m lablens.extract_cascade_eval --model-dir $(MODEL) --latency-budget-seconds $(or $(BUDGET),5.0)
+
+# --- Phase 4 explanations and discharge summary ---
+
+# Explanation/summary evaluation on development data only -- synthetic TRAIN_FAMILIES
+# documents plus an ADE dev retrieval-coverage count. Never TEST_FAMILIES, held-out, ADE test
+# or glaucoma. Needs the reference corpus (`make reference-corpus`) and, for the model path,
+# a running Ollama; with Ollama stopped it still runs and reports the degradation. Reports
+# and stops: nothing is tuned from these numbers (see docs/architecture.md section 16).
+explain-eval:
+	python -m lablens.explain_eval $(if $(LIMIT),--limit $(LIMIT),)
+
+# Two-step manual review, same contract as glaucoma-audit/bias-audit. `explain-audit` writes a
+# gitignored local CSV of generated descriptions for a human to mark up -- the question is
+# "does this sentence say only what the cited passage says?", which the automated gate cannot
+# answer. `explain-audit-summarize` then reports counts only, never the text.
+explain-audit:
+	python -m lablens.explain_eval audit-write $(if $(N),--n $(N),)
+
+explain-audit-summarize:
+	python -m lablens.explain_eval audit-summarize
 
 data-quality:
 	python -m lablens.data_quality --t5-dir data/t5 --ade-dir data/ade \
