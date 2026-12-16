@@ -296,16 +296,37 @@ datasets.
     [`docs/decisions/0002-v3-synthetic-abbreviation-audit.md`](decisions/0002-v3-synthetic-abbreviation-audit.md)
     for the full audit and [`docs/bias.md`](bias.md) for the real-data comparison table.
 
+## Reference corpus (Phase 4)
+
+Built by `lablens.reference_corpus` into `data/reference/` (DVC stage `reference_corpus`), and
+read by `lablens.retrieval` to supply the general, non-patient-specific half of a medication
+explanation. It holds **no patient data and no document text** — it is a vocabulary of public
+reference passages, keyed to the RxNorm lexicon's ingredient names.
+
+- **MedQuAD** — condition passages (CC BY 4.0, cite Ben Abacha & Demner-Fushman 2019). Only
+  rows carrying an answer are usable: the MedlinePlus-sourced half ships with answers removed
+  for copyright, which is why coverage is condition-centric. Answers are segmented into
+  passages; the text is otherwise unmodified.
+- **MeSH (NLM)** — preferred-concept scope notes, matched by **exact** descriptor label. No
+  prefix or fuzzy matching: prefix matching resolved "catheter" to "Catheter Ablation" during
+  Phase 1 inspection, and a confidently wrong reference passage is worse than none.
+- **RxClass (NLM RxNav API)** — EPC and PE classes only. Mechanism-of-action, indication and
+  disease classes are excluded: they describe what a drug is used for, which is a clinical
+  claim this project does not make.
+- **MedlinePlus Connect** — "learn more" **links only**. `medlineplus_links.tsv` stores an
+  RxCUI and a URL; the summary text Connect also returns is discarded and never stored.
+
+Related: `src/lablens/resources/rxnorm_brand_to_generic.tsv` (`lablens.rxnorm_brands`), a
+committed brand→generic map built from RxNav related concepts at the same pinned RxNorm
+version, with one row per (brand, ingredient) pair so combination brands keep all their
+ingredients. It is read for retrieval and display only and is deliberately not wired into
+`ade_eval.drugs_match`, which would move frozen-set scores.
+
 ## Planned, not yet used
 
 Listed in [DATA_LICENSES.md](../DATA_LICENSES.md) as checked (Phase 1 inspection) but not wired
 into any pipeline stage or evaluation yet:
 
-- **MedQuAD** — condition explanations (CC BY 4.0, cite Ben Abacha & Demner-Fushman 2019).
-- **MeSH (NLM)** — procedure/term explanations (free NLM API, credit NLM, state version).
-- **RxClass (NLM RxNav API)** — drug class lookups (free NLM API).
-- **MedlinePlus Connect** — "learn more" links only (drug monographs are copyrighted, never
-  copied).
 - **ClinOCR-Bench** — OCR test set (MIT).
 - **Noisy Medical Document Images** (Kaggle, `devp1866`) — OCR test set (CC BY-SA 4.0).
 - **FLORES+**, **IN22-Conv** (`ai4bharat`) — Hindi translation testing (gated terms / CC BY 4.0).

@@ -47,6 +47,51 @@ three; Med7 and similar models were not evaluated. *Reason:* scope decision, not
 three extractors already cover the comparisons this project needs. Adding an off-the-shelf
 baseline is possible future work.
 
+## Explanations and the discharge summary (Phase 4)
+
+**The model never writes a patient-specific fact.** *Options:* let the LLM write the whole
+explanation including dose and schedule, or render patient facts deterministically and let it
+write only the general description. *Choice:* deterministic template for every extracted field;
+the model only rephrases a reference passage. *Reason:* a hallucinated dose is the one failure
+this project cannot accept, and the literature it is built on
+([background.md](../background.md)) finds exactly that failure in LLM-written discharge text.
+A fact that comes from a template cannot be invented.
+
+**An RxClass-only fact is rendered by template, not by the model.** *Options:* send every
+retrieved passage through the LLM for a consistent voice, or short-circuit the ones that need
+no rephrasing. *Choice:* a class fact ("X belongs to the Y drug class") is assembled at
+corpus-build time and shown as-is; only MedQuAD/MeSH passages reach the model. *Reason:* a
+class name needs no rewriting, so routing it through an LLM buys nothing and adds a
+hallucination surface. The evaluation reports how many descriptions came from each path.
+
+**Retrieval relevance is a grounding rule, not a score threshold.** *Options:* pick a BM25
+score cutoff, or require the passage to name the drug. *Choice:* a passage is eligible only if
+it literally names the drug (checked at build time); BM25 only ranks among eligible passages.
+*Reason:* a raw score cutoff cannot be pre-registered honestly — it is uninterpretable until
+you have looked at the distribution, which is the thing this project forbids. A grounding
+criterion has nothing to tune.
+
+**Readability is measured on the drug-name-masked text, and reported rather than enforced.**
+*Options:* gate on a reading-grade target, or report it; score the text as shown, or with drug
+names masked. *Choice:* report only, against grade 8, on the masked score. *Reason:* readable
+and accurate are different axes and a hard gate would reject correct text for naming a
+polysyllabic drug; and an unmasked grade largely measures the drug's name, which cannot be
+reworded without breaking grounding.
+
+**The brand→generic map does not touch `drugs_match`.** *Options:* fix §7's brand/generic gap
+everywhere now that a map exists, or scope the map to the new feature. *Choice:* retrieval and
+display only. *Reason:* `ade_eval.drugs_match` feeds frozen-set scores, and changing it would
+move published numbers — the same reason [bias.md](../bias.md) left the gap open. The map is
+also built from RxNav alone, never from `synthetic_data.py`'s own `generic` field, which would
+be circular against the evaluation.
+
+**Allergies are read separately, never through an extractor.** *Options:* let the summary reuse
+the medication records, or read allergy sections directly. *Choice:* `summary.collect_allergies`
+returns verbatim `AllergyMention` spans from `Section.ALLERGIES` chunks, a different type from
+`Medication`. *Reason:* `extract_cascade` skips allergy chunks before any extractor runs so an
+allergy can never become a medication; that invariant has to survive the summary, and a
+separate type is what enforces it.
+
 ## Data pipeline
 
 **Deduplication normalizes but never strips punctuation.** *Options:* dedupe the note pool by

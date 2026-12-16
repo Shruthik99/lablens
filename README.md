@@ -9,9 +9,12 @@ literally in the document is never shown. Around it sit an evaluation harness (t
 scored on public datasets, with bias slicing and MLflow tracking) and a reproducible DVC/Airflow
 data pipeline.
 
-**Planned for Phase 4.** Plain-language explanations, a discharge summary, question answering
-from the document and trusted sources, and medication status (continue/start/stop). The design is
-in [docs/architecture.md](docs/architecture.md) — target design, not working software.
+**Phase 4, built as libraries.** Document sectioning and a chunked rules-first extraction cascade
+with medication status (start/stop/continue); plain-language explanations and a grouped discharge
+summary, where patient facts are rendered deterministically from the extracted record and a local
+model only rephrases a cited reference passage, behind a faithfulness gate. Not yet served: the
+API still exposes extraction alone. Question answering and the RAG router remain designs. See
+[docs/architecture.md](docs/architecture.md) for what is built and what is not.
 
 **Future work.** Multilingual support — Hindi, Spanish, French, Telugu, Tamil, Malayalam and
 Kannada — once the English version is complete. This version is English only.
@@ -93,6 +96,14 @@ Gantt chart.
 - `src/lablens/bias_demographics.py`, `bias_eval.py`, `bias_representation.py`,
   `audit_weak_labels.py` — demographic metadata validation, subgroup-slice scoring and
   representation analysis (see [docs/bias.md](docs/bias.md)).
+- `src/lablens/sectioning.py`, `extract_cascade.py`, `extract_cascade_eval.py` — document
+  sectioning/chunking and the chunked rules-first extraction cascade, with its dev-only
+  comparison driver.
+- `src/lablens/reference_corpus.py`, `retrieval.py`, `rxnorm_brands.py`, `explanations.py`,
+  `summary.py`, `faithfulness.py`, `explain_eval.py` — the trusted reference corpus (MedQuAD,
+  MeSH, RxClass) and its BM25 index, the brand→generic map, per-medication explanations and the
+  discharge summary, the faithfulness gate every generated sentence crosses, and the dev-only
+  evaluation.
 - `src/lablens/pipeline_gantt.py`, `alerts.py`, `api.py` — pipeline timing analysis, Slack failure
   alerts, and the FastAPI service.
 

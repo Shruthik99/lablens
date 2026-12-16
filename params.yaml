@@ -7,6 +7,18 @@ ade:
 hf_revisions:
   augmented_clinical_notes: c1cb55e3fb2a08bef749c0de59500ef97ca582b6
   ade_corpus_v2: 4ba01c71687dd7c996597042449448ea312126cf
+  # Pin this to the resolved commit SHA the first time the reference corpus is built, the
+  # same way the two above were pinned. Left empty deliberately rather than guessed: an
+  # invented SHA would fail the fetch, and "latest" would make the corpus unreproducible.
+  # lablens.reference_corpus warns when it is empty.
+  medquad: ""
+
+# The reference corpus's other knobs (passage length, retrieval k, the relative score floor)
+# are pre-registered module constants in lablens/retrieval.py and lablens/reference_corpus.py
+# rather than params, deliberately: lablens.retrieval is on the serving path and must not
+# depend on pyyaml, which is not a core dependency. Keeping a second copy here would create
+# two sources of truth that can drift. The reference_corpus DVC stage lists both source files
+# in `deps`, so editing one of those constants still invalidates the stage.
 glaucoma:
   repo: jche253/Glaucoma_Med_Dataset
   revision: 15e67ea86ed0678425ec0948032f3fe9f77f30db

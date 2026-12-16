@@ -99,6 +99,29 @@ class OllamaNotRunningError(RuntimeError):
     """Raised when the local Ollama server cannot be reached."""
 
 
+def chat_json(system: str, user: str, schema: dict, *, model: str = "qwen3:4b") -> dict:
+    """One deterministic, schema-constrained turn against the local Ollama server.
+
+    The transport this module already owns, exposed for other local-generation callers
+    (lablens.explanations) so there is exactly one place that knows the URL, the timeout,
+    `think: False`, `temperature: 0` and how a failure to reach Ollama is reported. Still
+    local-only: nothing here can reach an external API.
+    """
+    return _post(
+        {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "think": False,
+            "options": {"temperature": 0},
+            "format": schema,
+            "stream": False,
+        }
+    )
+
+
 def _call_ollama(text: str, model: str) -> dict:
     payload = {
         "model": model,
@@ -111,6 +134,10 @@ def _call_ollama(text: str, model: str) -> dict:
         "format": _RESPONSE_SCHEMA,
         "stream": False,
     }
+    return _post(payload)
+
+
+def _post(payload: dict) -> dict:
     request = urllib.request.Request(
         _OLLAMA_URL,
         data=json.dumps(payload).encode("utf-8"),
