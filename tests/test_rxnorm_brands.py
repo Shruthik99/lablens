@@ -84,8 +84,21 @@ def test_generics_for_returns_every_ingredient_and_empty_for_an_unknown_name(mon
     assert rxnorm_brands.generics_for("metoprolol") == ()
 
 
-def test_generics_for_degrades_to_empty_when_the_map_was_never_built():
+def test_generics_for_degrades_to_empty_when_the_map_was_never_built(monkeypatch):
     """The lexicon is the system's spine and its absence is fatal; this table is an
-    enhancement, so a missing file must degrade to surface-form-only retrieval."""
+    enhancement, so a missing file must degrade to surface-form-only retrieval.
+
+    Absence is simulated rather than assumed: the map is a committed resource and is
+    normally present, so a test that just called generics_for would pass only until someone
+    built it.
+    """
+
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("resource not built")
+
     rxnorm_brands.clear_cache()
-    assert rxnorm_brands.generics_for("lotrel") == ()
+    monkeypatch.setattr(rxnorm_brands.resources, "files", missing)
+    try:
+        assert rxnorm_brands.generics_for("lotrel") == ()
+    finally:
+        rxnorm_brands.clear_cache()

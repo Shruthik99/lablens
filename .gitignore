@@ -1,5 +1,9 @@
 # Project data
 data/
+# Resumable response cache for the reference-corpus build. Already covered by data/ above;
+# named explicitly because it is scratch, not data, and must never be committed or treated
+# as a DVC output (see .dvcignore and dvc.yaml's reference_corpus stage).
+data/reference_cache/
 
 # Airflow runtime logs (bind-mounted from airflow/docker-compose.yml)
 airflow/logs/

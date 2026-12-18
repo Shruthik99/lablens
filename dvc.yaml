@@ -151,18 +151,30 @@ stages:
     cmd: >-
       python -m lablens.reference_corpus --out data/reference
       --medquad-revision ${hf_revisions.medquad}
+      --ingredients-out reports/reference_corpus_ingredients.tsv
       --report reports/reference_corpus_report.json
     deps:
       - src/lablens/reference_corpus.py
       - src/lablens/retrieval.py
+      - src/lablens/fetching.py
+      # The ingredient filter reads the brand map and the curated abbreviation table, so a
+      # change to either changes the corpus's scope and must invalidate this stage.
       - src/lablens/rxnorm_brands.py
+      - src/lablens/extract_rules.py
       - src/lablens/resources/rxnorm_lexicon.tsv
+      - src/lablens/resources/rxnorm_brand_to_generic.tsv
     params:
       - hf_revisions.medquad
+    # data/reference_cache/ is deliberately NOT an output: it is a resume cache, not a
+    # product of this stage. It also lives outside data/reference/ so these three outputs
+    # cannot sweep it up, and .dvcignore keeps DVC from scanning it at all.
     outs:
       - data/reference/passages.jsonl
       - data/reference/bm25_index.json
       - data/reference/medlineplus_links.tsv
+      # Committed, so the corpus's scope is reviewable in a diff.
+      - reports/reference_corpus_ingredients.tsv:
+          cache: false
     metrics:
       - reports/reference_corpus_report.json:
           cache: false

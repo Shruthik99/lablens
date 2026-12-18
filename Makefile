@@ -28,10 +28,16 @@ build-brand-map:
 # RxClass EPC/PE classes), plus a MedlinePlus links-only table. MedlinePlus monographs are
 # copyrighted and are never fetched or stored -- URLs only. Needs the `notebooks` or
 # `pipeline` extra for `datasets` (MedQuAD); skip that source with SKIP="--skip-medquad".
+#
+# The MedQuAD revision comes from params.yaml (hf_revisions.medquad), read by the script
+# itself, so this target and `dvc repro reference_corpus` build the same pinned corpus.
+# Responses are cached under data/reference_cache/, so an interrupted build resumes instead
+# of starting over; DRY_RUN=1 reports the selected ingredient count and stops.
 # Usage: make reference-corpus
+#        make reference-corpus DRY_RUN=1
 #        make reference-corpus LIMIT=25 SKIP="--skip-medquad"
 reference-corpus:
-	python -m lablens.reference_corpus $(if $(LIMIT),--limit-ingredients $(LIMIT),) $(SKIP)
+	python -m lablens.reference_corpus $(if $(DRY_RUN),--dry-run,) $(if $(LIMIT),--limit-ingredients $(LIMIT),) $(SKIP)
 
 eval:
 	python -m lablens.evaluate tests/fixtures/mini_eval.json

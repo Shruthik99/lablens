@@ -14,6 +14,7 @@ so re-running this script is idempotent and cannot destroy hand curation.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import sys
 import time
@@ -37,15 +38,33 @@ class RxNavError(RuntimeError):
     """Raised when RxNav cannot be reached or returns something unusable."""
 
 
+# Everything worth retrying on a long-running build.
+#
+# OSError is the load-bearing entry: urllib.error.URLError (and so HTTPError) subclass it,
+# but so do the connection-level failures that previously escaped this function entirely --
+# ConnectionResetError, TimeoutError (socket.timeout since 3.10), and
+# http.client.RemoteDisconnected, which is a ConnectionResetError but is NOT a URLError. A
+# long NLM build hits all of these; one of them aborted a 5,584-ingredient run at 2,000.
+#
+# http.client.HTTPException is listed separately because it is not an OSError: it covers
+# IncompleteRead and the BadStatusLine cases that arrive without a reset.
+_RETRYABLE_ERRORS = (OSError, http.client.HTTPException, json.JSONDecodeError)
+
+
 def _get_json(url: str, *, timeout: float, retries: int, backoff: float = 1.0) -> dict:
-    """GET a JSON document, retrying with linear backoff on network errors."""
+    """GET a JSON document, retrying with linear backoff on network errors.
+
+    Raises RxNavError once the retries are exhausted. Callers on a long build are expected to
+    catch that and carry on rather than abort -- one unreachable term is not a reason to lose
+    hours of completed work.
+    """
     last_error: Exception | None = None
     for attempt in range(retries + 1):
         try:
             request = urllib.request.Request(url, headers={"Accept": "application/json"})
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read())
-        except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError) as exc:
+        except _RETRYABLE_ERRORS as exc:
             last_error = exc
             if attempt < retries:
                 time.sleep(backoff * (attempt + 1))
