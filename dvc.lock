@@ -508,3 +508,61 @@ stages:
       hash: md5
       md5: 8f15d70b1806a3a44a69c83ce8566f15
       size: 2135
+  reference_corpus:
+    cmd: python -m lablens.reference_corpus --out data/reference 
+      --medquad-revision 84ea67f83cec9692ad254eaa02c9731b24ecfe4c 
+      --ingredients-out reports/reference_corpus_ingredients.tsv --report 
+      reports/reference_corpus_report.json
+    deps:
+    - path: src/lablens/extract_rules.py
+      hash: md5
+      md5: ff6f8f7e061ec6a6dedc95e34225624e
+      size: 38929
+    - path: src/lablens/fetching.py
+      hash: md5
+      md5: 64bc2cb4f8aeef82bc172c855127027b
+      size: 6596
+    - path: src/lablens/reference_corpus.py
+      hash: md5
+      md5: 1252af0e2ce8d362973345c11132aa6c
+      size: 47455
+    - path: src/lablens/resources/rxnorm_brand_to_generic.tsv
+      hash: md5
+      md5: c1ae4a7d0c6a732a0e6c99d3a9ff2149
+      size: 390074
+    - path: src/lablens/resources/rxnorm_lexicon.tsv
+      hash: md5
+      md5: 8531a57041ec00273f0cbeae98ce0c2e
+      size: 1236811
+    - path: src/lablens/retrieval.py
+      hash: md5
+      md5: 1523675c22ed38df131c6c995004e046
+      size: 16066
+    - path: src/lablens/rxnorm_brands.py
+      hash: md5
+      md5: 004d5dbadededbd6f58b2d2b3a0a0c75
+      size: 9167
+    params:
+      params.yaml:
+        hf_revisions.medquad: 84ea67f83cec9692ad254eaa02c9731b24ecfe4c
+    outs:
+    - path: data/reference/bm25_index.json
+      hash: md5
+      md5: 197d8078eaee031e07d6bcf97e07034c
+      size: 6290394
+    - path: data/reference/medlineplus_links.tsv
+      hash: md5
+      md5: 631c7d55ef2fe24cabf5ac1224d2fc4a
+      size: 234438
+    - path: data/reference/passages.jsonl
+      hash: md5
+      md5: b3cae0a43555c70415859e6b327a0dac
+      size: 10422768
+    - path: reports/reference_corpus_ingredients.tsv
+      hash: md5
+      md5: b1d97bc7266b2753be5462a9f7fcda25
+      size: 211328
+    - path: reports/reference_corpus_report.json
+      hash: md5
+      md5: 7e79c32f9c3cc2596433308d7df62703
+      size: 649

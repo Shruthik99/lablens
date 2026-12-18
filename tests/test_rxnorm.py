@@ -1,3 +1,4 @@
+import http.client
 import json
 import urllib.error
 from unittest.mock import MagicMock, patch
@@ -212,3 +213,94 @@ def test_committed_lexicon_keeps_every_handwritten_term():
     names = {row["name"] for row in csv.DictReader(data.splitlines(), delimiter="\t")}
 
     assert set(rxnorm.load_handwritten()) <= names
+
+
+# --- connection-level retries --------------------------------------------------------------
+
+
+def _urlopen_failing(error, *, succeed_after=None):
+    """A urlopen stub that raises `error` until `succeed_after` attempts have been made."""
+    state = {"calls": 0}
+
+    def fake_urlopen(request, timeout=None):
+        state["calls"] += 1
+        if succeed_after is not None and state["calls"] > succeed_after:
+            return _json_response({"ok": True})
+        raise error
+
+    return fake_urlopen, state
+
+
+class _json_response:
+    def __init__(self, payload):
+        self._payload = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        http.client.RemoteDisconnected("Remote end closed connection without response"),
+        ConnectionResetError(104, "Connection reset by peer"),
+        TimeoutError("timed out"),
+        urllib.error.URLError("unreachable"),
+        http.client.IncompleteRead(b"partial"),
+    ],
+    ids=[
+        "remote_disconnected",
+        "connection_reset",
+        "socket_timeout",
+        "urlerror",
+        "incomplete_read",
+    ],
+)
+def test_connection_level_errors_are_retried_not_raised(monkeypatch, error):
+    """RemoteDisconnected is the one that aborted a 5,584-ingredient build: it is a
+    ConnectionResetError, not a URLError, so the original handler never saw it."""
+    fake_urlopen, state = _urlopen_failing(error, succeed_after=2)
+    monkeypatch.setattr(rxnorm.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(rxnorm.time, "sleep", lambda s: None)
+
+    assert rxnorm._get_json("http://example.test/x", timeout=1, retries=3) == {"ok": True}
+    assert state["calls"] == 3
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        http.client.RemoteDisconnected("closed"),
+        ConnectionResetError(104, "reset"),
+        TimeoutError("timed out"),
+        http.client.IncompleteRead(b""),
+    ],
+)
+def test_a_persistent_connection_error_becomes_rxnaverror_not_a_crash(monkeypatch, error):
+    """Exhausted retries must surface as the library's own error, so callers can count it
+    and carry on rather than have an unhandled exception kill the build."""
+    fake_urlopen, state = _urlopen_failing(error)
+    monkeypatch.setattr(rxnorm.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(rxnorm.time, "sleep", lambda s: None)
+
+    with pytest.raises(rxnorm.RxNavError):
+        rxnorm._get_json("http://example.test/x", timeout=1, retries=2)
+    assert state["calls"] == 3, "every retry should have been used"
+
+
+def test_backoff_stays_bounded_by_the_retry_count(monkeypatch):
+    sleeps = []
+    fake_urlopen, _ = _urlopen_failing(ConnectionResetError(104, "reset"))
+    monkeypatch.setattr(rxnorm.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(rxnorm.time, "sleep", sleeps.append)
+
+    with pytest.raises(rxnorm.RxNavError):
+        rxnorm._get_json("http://example.test/x", timeout=1, retries=3)
+    # One sleep per retry, never after the final attempt, growing linearly.
+    assert sleeps == [1.0, 2.0, 3.0]

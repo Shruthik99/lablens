@@ -1,0 +1,30 @@
+{
+  "cache": {
+    "failures": 0,
+    "hits": 20218,
+    "misses": 8727,
+    "writes": 5559
+  },
+  "fetch_failures": {
+    "by_source": {},
+    "total": 0
+  },
+  "ingredient_coverage": 0.9446633237822349,
+  "medquad_revision": "84ea67f83cec9692ad254eaa02c9731b24ecfe4c",
+  "n_ingredients_with_a_passage": 5275,
+  "n_lexicon_ingredients": 18406,
+  "n_medlineplus_links": 2037,
+  "n_passages": 10736,
+  "n_selected": 5584,
+  "passages_by_source": {
+    "medquad": 4258,
+    "mesh": 1334,
+    "rxclass": 5144
+  },
+  "selected_by_reason": {
+    "abbreviation": 28,
+    "brand": 2211,
+    "rxclass": 5144
+  },
+  "selected_fraction": 0.3033793328262523
+}

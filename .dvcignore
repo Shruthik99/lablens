@@ -1,3 +1,10 @@
 # Add patterns of files dvc should ignore, which could improve
 # the performance. Learn more at
 # https://dvc.org/doc/user-guide/dvcignore
+
+# Resumable HTTP response cache for the reference-corpus build (lablens.fetching.JsonCache).
+# It is a resume aid, not a stage output: it holds thousands of small files, it is not
+# reproducible in the way an output must be, and tracking it would bloat the DVC cache for
+# no benefit. The reference_corpus stage declares only its three real outputs, and this
+# directory sits outside data/reference/ so it cannot be swept up by them.
+data/reference_cache/

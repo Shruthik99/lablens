@@ -316,6 +316,32 @@ reference passages, keyed to the RxNorm lexicon's ingredient names.
 - **MedlinePlus Connect** — "learn more" **links only**. `medlineplus_links.tsv` stores an
   RxCUI and a URL; the summary text Connect also returns is discarded and never stored.
 
+### Scope: which ingredients the corpus covers
+
+The corpus is **not** built for every name in the lexicon. Of 18,406 IN/PIN ingredients, most
+are obscure chemistry that no discharge document names and that none of the three sources
+describes; fetching for all of them costs tens of thousands of requests to find almost
+nothing. An ingredient is included when at least one of these holds:
+
+| Reason | Source | Why it matters |
+|---|---|---|
+| `brand` | an entry in `rxnorm_brand_to_generic.tsv` | a drug a reader's paperwork can name by brand |
+| `abbreviation` | a target of `extract_rules._ABBREVIATION_EXPANSIONS` | the surface forms [bias.md](bias.md) measures the rules extractor missing entirely |
+| `rxclass` | carries an EPC or PE class | has a pharmacologic class fact worth stating |
+
+The selected set and the reason for each ingredient is written to
+`reports/reference_corpus_ingredients.tsv` and **committed**, so the corpus's scope is
+reviewable in a diff and reproducible, rather than implied by whatever the lexicon held on
+build day. `python -m lablens.reference_corpus --dry-run` reports the count without
+fetching.
+
+**The trade, stated plainly:** an ingredient outside all three sets gets no passage, so its
+explanation abstains and the reader sees the deterministic facts plus a MedlinePlus link.
+Given MedQuAD is condition-centric and MeSH is matched on exact descriptors only, coverage
+for those ingredients was expected to be near zero regardless — but this is a deliberate
+narrowing, not an accident of the data, and `reference_corpus_report.json` records both the
+selected count and the lexicon total so the ratio is never read without it.
+
 Related: `src/lablens/resources/rxnorm_brand_to_generic.tsv` (`lablens.rxnorm_brands`), a
 committed brand→generic map built from RxNav related concepts at the same pinned RxNorm
 version, with one row per (brand, ingredient) pair so combination brands keep all their
