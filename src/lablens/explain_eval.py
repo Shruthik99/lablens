@@ -185,6 +185,11 @@ def evaluate_documents(
     """
     extract_llm.warm_up(model)
     stats = faithfulness.FaithfulnessStats()
+    # Kept separate from `stats` so the faithfulness block below reflects only per-medication
+    # descriptions: generate_intro shares the same check() function and reason vocabulary, and
+    # folding its counts into `stats` would make "n_rejected" mix two different allowed-source
+    # rules together under one number.
+    intro_stats = faithfulness.FaithfulnessStats()
     generation_stats = extract_llm.GenerationStats()
     by_path: dict[str, int] = {"template": 0, "model": 0}
     by_abstain_reason: dict[str, int] = {}
@@ -236,7 +241,7 @@ def evaluate_documents(
                 groups,
                 len(summary.collect_allergies(record["text"])),
                 model=model,
-                stats=stats,
+                stats=intro_stats,
                 generation_stats=generation_stats,
             ):
                 intro_shown += 1
@@ -247,6 +252,14 @@ def evaluate_documents(
         group_total += group_total_doc
 
     checked = stats.generations_checked
+    # A rejection does not necessarily become a visible abstention: `explanations.describe`
+    # falls back to a template fact when one is eligible, and only abstains (reason
+    # "failed_check") when no template exists for that drug. Both outcomes are already
+    # present above -- `stats.generations_rejected` and `by_abstain_reason["failed_check"]`
+    # respectively -- this just names the difference so the report states it instead of
+    # leaving a reader to subtract the two.
+    rejected_and_abstained = by_abstain_reason.get("failed_check", 0)
+    rejected_shown_via_template_fallback = stats.generations_rejected - rejected_and_abstained
     return {
         "n_documents": len(records),
         "n_explanations": n_explanations,
@@ -259,6 +272,18 @@ def evaluate_documents(
         "faithfulness": {
             "n_checked": checked,
             "n_rejected": stats.generations_rejected,
+            # Of n_rejected: how many were still shown, downgraded to the template path
+            # (counted again inside descriptions_by_path.template, not a separate pool of
+            # text), versus how many had no template fallback and abstained instead.
+            "n_rejected_shown_via_template_fallback": rejected_shown_via_template_fallback,
+            "n_rejected_and_abstained": rejected_and_abstained,
+            # A generation that raised before reaching the check at all (local model
+            # unreachable, or timed out -- GenerationTimeoutError subclasses
+            # OllamaNotRunningError) is not a rejection and is not counted in n_checked or
+            # n_rejected; it is counted here instead. Same template-fallback-or-abstain
+            # branch as a rejection, so it also shows up inside descriptions_by_path.template
+            # or abstentions_by_reason["generator_unavailable"].
+            "generator_unavailable": stats.generator_unavailable,
             "pass_rate": ((checked - stats.generations_rejected) / checked) if checked else None,
             "ungrounded_numbers": stats.ungrounded_numbers,
             "ungrounded_drugs": stats.ungrounded_drugs,
@@ -281,6 +306,12 @@ def evaluate_documents(
             "n_attempted": intro_attempted,
             "n_shown": intro_shown,
             "rate": (intro_shown / intro_attempted) if intro_attempted else None,
+            # The intro's own faithfulness check, kept in `intro_stats` rather than folded
+            # into the per-medication `faithfulness` block above (see the comment where
+            # intro_stats is constructed).
+            "n_checked": intro_stats.generations_checked,
+            "n_rejected": intro_stats.generations_rejected,
+            "generator_unavailable": intro_stats.generator_unavailable,
         },
         "grouping_accuracy": {
             "n_scorable": group_total,
@@ -356,7 +387,16 @@ def format_report(report: dict[str, Any]) -> str:
         f"  checked {gate['n_checked']}, rejected {gate['n_rejected']}, "
         f"pass rate {_fmt(gate['pass_rate'])}"
     )
+    add(
+        f"  of rejected: {gate['n_rejected_shown_via_template_fallback']} still shown via "
+        f"template fallback, {gate['n_rejected_and_abstained']} abstained (no template "
+        "available)"
+    )
     add(f"  causes: {json.dumps(causes, sort_keys=True)}")
+    add(
+        f"  generator unavailable (unreachable or timed out, not a rejection): "
+        f"{gate['generator_unavailable']}"
+    )
     add("")
     add("=== Readability (reported, NOT enforced) ===")
     add(f"  median grade raw:    {_fmt(read['median_grade_raw'])}")
@@ -374,7 +414,11 @@ def format_report(report: dict[str, Any]) -> str:
         f"  group assignment accuracy: {_fmt(grouping['accuracy'])} "
         f"(n={grouping['n_scorable']})"
     )
-    add(f"  intro shown: {intro['n_shown']}/{intro['n_attempted']}")
+    add(
+        f"  intro shown: {intro['n_shown']}/{intro['n_attempted']} "
+        f"(own faithfulness check: {intro['n_checked']} checked, {intro['n_rejected']} "
+        f"rejected, {intro['generator_unavailable']} generator unavailable)"
+    )
     add("")
     add("=== Latency (CPU) ===")
     add(

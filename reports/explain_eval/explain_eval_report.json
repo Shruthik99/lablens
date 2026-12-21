@@ -1,0 +1,72 @@
+{
+  "abstention_rate": 0.008281573498964804,
+  "abstentions_by_reason": {
+    "no_passage": 12
+  },
+  "coverage_ade_dev": {
+    "coverage": 0.6131687242798354,
+    "n_distinct_drugs": 486,
+    "n_with_an_eligible_passage": 298
+  },
+  "coverage_synthetic": {
+    "coverage": 0.9931972789115646,
+    "n_distinct_drugs": 147,
+    "n_with_an_eligible_passage": 146
+  },
+  "descriptions_by_path": {
+    "model": 1017,
+    "template": 420
+  },
+  "faithfulness": {
+    "empty_generations": 0,
+    "missing_citations": 0,
+    "n_checked": 1453,
+    "n_rejected": 236,
+    "off_subject_drugs": 294,
+    "pass_rate": 0.8375774260151411,
+    "ungrounded_drugs": 0,
+    "ungrounded_numbers": 0
+  },
+  "generation_tokens": {
+    "avg_tokens": 29.27598072952512,
+    "median_tokens": 28,
+    "n_calls": 1453,
+    "p95_tokens": 47,
+    "total_tokens": 42538
+  },
+  "grouping_accuracy": {
+    "accuracy": 0.6072013093289689,
+    "n_scorable": 611
+  },
+  "latency_budget": "OVER BUDGET",
+  "latency_per_document": {
+    "avg_seconds": 82.86226384699883,
+    "median_seconds": 51.565912199992454,
+    "p95_seconds": 147.20254989998648
+  },
+  "latency_per_explanation": {
+    "avg_seconds": 10.58509783995871,
+    "median_seconds": 7.967233600007603,
+    "p95_seconds": 15.762676600017585
+  },
+  "n_descriptions_shown": 1437,
+  "n_documents": 200,
+  "n_explanations": 1449,
+  "prompt_versions": {
+    "explanations": "explain-v1",
+    "summary": "summary-v1"
+  },
+  "readability": {
+    "fraction_masked_at_or_below_target": 0.4968684759916493,
+    "median_grade_masked": 8.009090909090911,
+    "median_grade_raw": 10.723333333333333,
+    "n_scored": 1437,
+    "target_grade": 8.0
+  },
+  "reference_index_sha256": "cf0d66d2e9e49dca95f3d07ddee7ec259e03380b5d06319a1ef4d70ddeb4d26e",
+  "summary_intro": {
+    "n_attempted": 200,
+    "n_shown": 200,
+    "rate": 1.0
+  }
+}

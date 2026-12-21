@@ -670,7 +670,7 @@ ambiguous names most likely to be wrong.
 
 | Value | Setting |
 |---|---|
-| Faithfulness gate | 100%; any ungrounded number or drug name rejects the text |
+| Faithfulness gate | 100%; any ungrounded number, any ungrounded drug name, or any drug name other than the one being described (`off_subject_drug`), rejects the text |
 | Fallback on rejection | Template fact if available, else abstain with a MedlinePlus link |
 | Readability | Flesch–Kincaid grade 8, **reported, never enforced**, applied to the **drug-name-masked** score; the raw grade is reported alongside |
 | Retrieval relevance | Passage must name the drug; no score threshold. BM25 `k1=1.2`, `b=0.75`, `k=3`, relative score floor 0.5 |
@@ -679,6 +679,14 @@ ambiguous names most likely to be wrong.
 | Generation length | Capped at `extract_llm.DEFAULT_NUM_PREDICT` (120) tokens at the Ollama API level, independent of the prompt's own "at most two sentences" instruction |
 | Generation timeout | `extract_llm.GENERATION_TIMEOUT_SECONDS` (90 s); a call exceeding it is treated as unavailable, not retried (`GenerationTimeoutError`, timeout-as-abstention) |
 | Generation latency | 5 s average per explanation, CPU, reported PASS/FAIL — **unchanged by the model decision below** |
+
+`off_subject_drug` is not a late addition made to explain a result: it was committed in
+e05df1a (2026-12-16, "feat: grounded explanations, discharge summary, BM25 reference
+retrieval and faithfulness gate (#49)") — the same commit that wrote this table — five days
+before the first `explain_eval` run (2026-12-21). It fires independently of groundedness: a
+drug name can be literally present in the cited passage and still be rejected here, if it is
+not the drug this description is about (the prompt's "name only the medicine you are asked
+about" rule, `faithfulness.check`'s `subject_names` branch).
 
 Readability is masked because drug names are long, polysyllabic and cannot be reworded
 without breaking grounding: an unmasked grade largely measures the drug's name. It is reported
@@ -691,6 +699,74 @@ faithfulness pass rate and causes, readability (raw and masked), group-assignmen
 latency, and the **generated-token count per local-model call** (`eval_count` from Ollama's
 response, avg/median/p95 — `extract_llm.GenerationStats`). It reports and exits — no prompt,
 threshold or budget is adjusted from what it shows.
+
+### First evaluation run: result (2026-12-21)
+
+200 synthetic train_dev documents, `qwen2.5:7b-instruct-q4_K_M`, reference index
+`cf0d66d...d26e` (`reports/explain_eval/explain_eval_report.json`). Reported as measured; **no
+gate, prompt or threshold was changed in response to these numbers.**
+
+**Coverage.** Synthetic train_dev: 146/147 distinct drugs have an eligible passage (0.993).
+ADE dev: 298/486 (0.613) — ADE's drug-name distribution is more realistic and less lexicon-
+cooperative than the synthetic set, so this is the more honest coverage estimate; the binding
+constraint this section's own framing names first.
+
+**Abstention: 12/1449 (0.008), all `no_passage`.** This looks low next to a 236-generation
+faithfulness rejection count below only because most rejections are not abstentions — see
+next.
+
+**Faithfulness gate: checked 1,253, rejected 236, pass rate 0.812** (per-medication
+descriptions only — the original JSON's `n_checked`/`n_rejected`, 1,453/236, also folds in the
+200 summary-intro checks; all 200 of those passed, since `summary_intro.rate` is 1.0, so the
+per-medication-only figures above are those totals minus 200/0). **Every one of the 236
+rejections was `off_subject_drug`** (294 instances, i.e. some rejected texts named more than
+one other medicine) — `ungrounded_numbers`, `ungrounded_drugs`, `missing_citations` and
+`empty_generations` were all 0. The model was not inventing doses or drug names; it was
+naming a second medicine the passage also discusses (several MedQuAD/MeSH answers describe a
+combination or a drug class), despite the prompt's "name only the medicine you are asked
+about" instruction.
+
+**What happened to the 236 rejected texts, precisely — the report's original accounting did
+not say this, and that gap is now fixed in `explain_eval.py`:** `explanations.describe`
+falls back to the template path when one exists for that drug, and only abstains
+(`abstain_reason="failed_check"`) when it does not. `abstentions_by_reason` carries no
+`"failed_check"` key in this run, which means **all 236 rejected texts had a template
+fallback and were shown anyway** — folded into `descriptions_by_path.template` (420) rather
+than reported anywhere under faithfulness. Of that 420: 236 are rejected generations shown via
+fallback, and the remaining 184 are genuine template-path descriptions where no model was
+ever attempted (an RxClass-only retrieval). The original report had no field distinguishing
+these two; `explain_eval.py` now reports `n_rejected_shown_via_template_fallback` (236) and
+`n_rejected_and_abstained` (0) directly, and `summary_intro` carries its own `n_checked`/
+`n_rejected`/`generator_unavailable`, kept in a separate `FaithfulnessStats` instance instead
+of merged into the per-medication one.
+
+**The "model unreachable" fallback (`generator_unavailable`) was not recoverable from this
+run.** `FaithfulnessStats.generator_unavailable` is incremented by both `explanations.describe`
+and `summary.generate_intro`, but `evaluate_documents`'s returned dict never read that field —
+it was tracked and silently dropped before the JSON was written. For the summary-intro half
+specifically this run's number is still knowable (`generator_unavailable=0`, since
+`summary_intro.rate` is 1.0 — no intro attempt could have hit that branch and still counted as
+shown), but the per-medication half is not: it is a separate counter from `n_checked`/
+`n_rejected` and nothing in the saved JSON pins it down. `explain_eval.py` now reports
+`faithfulness.generator_unavailable` directly, so a future run will not have this gap; this
+run's own per-medication count is unknown rather than assumed to be zero or one.
+
+**Readability (reported, not enforced): median masked grade 8.01** (target 8.0; raw median
+10.72 — the gap is almost entirely the drug's own name), **49.7%** of shown descriptions at or
+below the target.
+
+**Group-assignment accuracy: 0.607** (n=611) — the same number §6 already reports for action
+accuracy on synthetic train_dev, since the reader-facing grouping is a direct function of
+`Medication.action` (§10b's own known-limitations list predicted this).
+
+**Latency: OVER BUDGET.** 10.585 s average per explanation (budget 5 s), 7.967 s median,
+15.763 s p95; 82.862 s average per document, 147.203 s p95. Measured on CPU with
+`qwen2.5:7b-instruct-q4_K_M`, consistent with this section's own generation-model numbers
+above (~4.8 s measured for one isolated call; a full document multiplies that by its
+medication count plus one intro call, with no parallelism in `evaluate_documents`'s loop).
+29.28 generated tokens/call average (42,538 total over 1,453 calls), close to the ~31-token
+isolated measurement — no sign of the suppressed-reasoning regression §10b's "three guards"
+section is watching for.
 
 ### Generation model decision: qwen2.5:7b-instruct-q4_K_M, not qwen3:4b
 
