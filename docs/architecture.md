@@ -674,7 +674,11 @@ ambiguous names most likely to be wrong.
 | Fallback on rejection | Template fact if available, else abstain with a MedlinePlus link |
 | Readability | Flesch–Kincaid grade 8, **reported, never enforced**, applied to the **drug-name-masked** score; the raw grade is reported alongside |
 | Retrieval relevance | Passage must name the drug; no score threshold. BM25 `k1=1.2`, `b=0.75`, `k=3`, relative score floor 0.5 |
-| Generation latency | 5 s average per explanation, CPU, reported PASS/FAIL |
+| Generation model | `qwen2.5:7b-instruct-q4_K_M` (`params.yaml` → `explain.generation_model`) — see below |
+| Passage sent to the model | Capped at ~150 words (`explanations.MAX_PASSAGE_WORDS_TO_MODEL`), the most relevant window by query-term overlap, not the first 150 words (`retrieval.select_excerpt`) |
+| Generation length | Capped at `extract_llm.DEFAULT_NUM_PREDICT` (120) tokens at the Ollama API level, independent of the prompt's own "at most two sentences" instruction |
+| Generation timeout | `extract_llm.GENERATION_TIMEOUT_SECONDS` (90 s); a call exceeding it is treated as unavailable, not retried (`GenerationTimeoutError`, timeout-as-abstention) |
+| Generation latency | 5 s average per explanation, CPU, reported PASS/FAIL — **unchanged by the model decision below** |
 
 Readability is masked because drug names are long, polysyllabic and cannot be reworded
 without breaking grounding: an unmasked grade largely measures the drug's name. It is reported
@@ -683,9 +687,72 @@ rather than enforced because readable output and accurate output are different a
 
 `explain_eval.py` runs on **synthetic TRAIN_FAMILIES documents** plus an ADE dev
 retrieval-coverage count, and reports: coverage, abstention rate by reason, the per-path split,
-faithfulness pass rate and causes, readability (raw and masked), group-assignment accuracy, and
-CPU latency. It reports and exits — no prompt, threshold or budget is adjusted from what it
-shows.
+faithfulness pass rate and causes, readability (raw and masked), group-assignment accuracy, CPU
+latency, and the **generated-token count per local-model call** (`eval_count` from Ollama's
+response, avg/median/p95 — `extract_llm.GenerationStats`). It reports and exits — no prompt,
+threshold or budget is adjusted from what it shows.
+
+### Generation model decision: qwen2.5:7b-instruct-q4_K_M, not qwen3:4b
+
+Recorded 2026-12-19, **before any `explain_eval` run** — a model/availability choice, not a
+response to measured quality or faithfulness numbers, which is why it does not touch the
+latency budget or any other pre-registered value above.
+
+**Why qwen3:4b was dropped.** Both `chat_json` call sites (`explanations.describe`,
+`summary.generate_intro`) sent `"think": false` in every request, and a unit test pinned that
+the payload carried it. Whether the local Ollama server actually honoured it was a separate,
+live question the payload alone couldn't answer, and a manual check against Ollama 0.33.3 +
+`qwen3:4b` found it is **not** reliably honoured: with the JSON `format` schema both call sites
+use, a request sent `think: False` hung past 400 s with no response at all — worse than leaving
+`think` unset entirely (~86 s, reasoning correctly separated into its own field) or `think:
+False` without a schema (~82 s, but the reasoning then showed up inline in the answer instead of
+being suppressed). The model's own `/no_think` directive was tried too and was equally ignored.
+Measured steady state: **~430 generated tokens and ~50 s per sentence**, almost all of it
+reasoning the request explicitly asked the model not to do.
+
+**The replacement.** `qwen2.5:7b-instruct-q4_K_M` does not reason at all — there is no
+`<think>` behaviour to suppress. Measured: **31 generated tokens, 4.8 s generation time,
+~23 tokens/s reading the prompt**, plus a one-time **~27 s model load** the first request to
+touch it pays (not per call — Ollama keeps a loaded model resident; `extract_llm.warm_up` pays
+this cost once, before `explain_eval`'s timed loop starts, so it lands on no single
+explanation's measured latency or timeout budget). `chat_json`'s own default model, and
+`explanations.describe`/`explain`/`summary.generate_intro`/`summarize`'s own defaults, all
+follow this value via `extract_llm.DEFAULT_GENERATION_MODEL` — the one place it is typed.
+`params.yaml`'s `explain.generation_model` records the same decision for the CLI
+(`explain_eval.resolve_generation_model`, read the same way
+`reference_corpus.resolve_medquad_revision` already reads `hf_revisions.medquad`); the library
+modules themselves never read `params.yaml`, for the same pyyaml-on-the-serving-path reason
+`retrieval.py`'s own knobs are module constants.
+
+**Three guards against the same failure mode recurring with any model.** None of these assume
+qwen2.5 is perfectly well-behaved; together they bound how badly a misbehaving model can fail:
+
+1. **The passage sent to the model is capped at ~150 words**
+   (`explanations.MAX_PASSAGE_WORDS_TO_MODEL`), not the first 150 words but the most
+   query-relevant window (`retrieval.select_excerpt`, scored by term overlap with the drug's
+   own names — the same signal BM25 ranks whole passages by, applied within one already-
+   retrieved passage). A shorter prompt reads faster and gives a long, mostly-irrelevant
+   passage less chance to leak an unrelated detail into the rewritten sentence.
+2. **Generation is capped at `extract_llm.DEFAULT_NUM_PREDICT` (120) tokens** at the Ollama API
+   level, independent of whatever the system prompt asks for. ~4× the 31 tokens measured for a
+   real description — a backstop, not a tight budget.
+3. **A call that still does not finish within `extract_llm.GENERATION_TIMEOUT_SECONDS` (90 s)
+   is treated as unavailable, not waited out.** `GenerationTimeoutError` subclasses
+   `OllamaNotRunningError`, so it is caught by the same "generator unavailable" fallback/
+   abstention branch already in `describe`/`generate_intro` — timeout-as-abstention, with no
+   new except clause needed at either call site. 90 s is generous against the ~20 s a typical
+   call now measures (prompt read + generation, including an unwarmed load) but far short of
+   the 400 s+ qwen3 hang, so a reasoning model misconfigured back into this path would abstain
+   well before it could stall a whole run.
+
+The per-call generated-token count stays in the `explain_eval` report regardless
+(`extract_llm.GenerationStats`, §10b above): it is the number that would make a reasoning
+regression visible again, model choice notwithstanding.
+
+**Not re-opened by this decision:** whether qwen3:4b's `think: False` handling improves in a
+later Ollama release, and whether a different model would score better on faithfulness or
+readability, are both questions for a future, separately pre-registered comparison — not
+something this availability fix answers.
 
 ### Known limitation: the gate checks tokens, not meaning
 

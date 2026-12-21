@@ -153,3 +153,68 @@ def test_passages_and_index_round_trip_through_disk(tmp_path):
     assert [r.passage.id for r in results] == ["f:1#0"]
     assert retrieval.reference_index_sha256(tmp_path)
     retrieval.clear_retriever_cache()
+
+
+# --- select_excerpt: the ~150-word window sent to the generation model (explanations.py) ----
+
+
+def _query(*terms):
+    return retrieval.Query(terms=tuple(terms), subject_terms=tuple(terms))
+
+
+def test_text_within_budget_is_returned_unchanged():
+    text = "Metoprolol is a beta blocker used for high blood pressure."
+    assert retrieval.select_excerpt(text, _query("metoprolol"), 150) == text
+
+
+def test_excerpt_picks_the_relevant_sentence_not_the_first_one():
+    """The whole point of scoring by term overlap instead of truncating from the start: a
+    long passage's most relevant sentence is not reliably its opening one."""
+    filler = " ".join(["Unrelated filler sentence about something else entirely."] * 15)
+    anchor = "Metoprolol is a beta blocker used for blood pressure and heart rate control."
+    text = f"{filler} {anchor} {filler}"
+
+    excerpt = retrieval.select_excerpt(text, _query("metoprolol"), 20)
+
+    assert anchor in excerpt
+    assert len(excerpt.split()) <= 20
+
+
+def test_excerpt_expands_around_the_anchor_while_the_budget_allows():
+    anchor = "Metoprolol lowers blood pressure."
+    before = "It is prescribed by a doctor."
+    after = "It is taken once or twice a day."
+    text = f"{before} {anchor} {after}"
+
+    excerpt = retrieval.select_excerpt(text, _query("metoprolol"), 100)
+
+    # Well within budget: the whole passage fits, so nothing should be dropped.
+    assert excerpt == text
+
+
+def test_a_single_sentence_longer_than_the_budget_is_hard_truncated():
+    anchor_words = ["metoprolol"] + [f"word{i}" for i in range(40)]
+    text = " ".join(anchor_words) + "."
+    excerpt = retrieval.select_excerpt(text, _query("metoprolol"), 10)
+    assert len(excerpt.split()) == 10
+    assert excerpt.split()[0] == "metoprolol"
+
+
+def test_no_query_terms_falls_back_to_the_start_of_the_text():
+    """A query with no terms at all can't score anything above zero; the earliest-sentence
+    tie-break then degrades this to 'start from the beginning', not an arbitrary pick."""
+    sentences = [f"Sentence number {i} about nothing in particular." for i in range(20)]
+    text = " ".join(sentences)
+    excerpt = retrieval.select_excerpt(text, _query(), 10)
+    assert text.startswith(excerpt.split(".")[0])
+
+
+def test_excerpt_is_deterministic():
+    text = " ".join(["Filler sentence here."] * 10 + ["Metoprolol is a beta blocker."] * 2)
+    first = retrieval.select_excerpt(text, _query("metoprolol"), 15)
+    second = retrieval.select_excerpt(text, _query("metoprolol"), 15)
+    assert first == second
+
+
+def test_empty_text_does_not_raise():
+    assert retrieval.select_excerpt("", _query("metoprolol"), 150) == ""

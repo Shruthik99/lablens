@@ -11,6 +11,19 @@ def _write_corpus(reference_dir, records):
     retrieval.clear_retriever_cache()
 
 
+def _medquad_passage(drug="metoprolol"):
+    return reference_corpus._passage_record(
+        f"mq:{drug}#0",
+        "medquad",
+        f"What is {drug}?",
+        f"{drug.capitalize()} is a beta blocker used for high blood pressure.",
+        None,
+        "CC BY 4.0",
+        "MedQuAD attribution",
+        (drug,),
+    )
+
+
 def _rxclass_passage(drug="metoprolol"):
     return reference_corpus._passage_record(
         f"rx:{drug}#0",
@@ -50,6 +63,26 @@ def _document(doc_id="synth-train-0001"):
     }
 
 
+def _write_ade_split(ade_dir, *, dev_sentences, test_sentences):
+    """Write sentences.jsonl and split.json in ade_data's real on-disk shape -- `id`/`drugs`
+    per sentence, `dev_ids`/`test_ids` (not `dev`/`test`) in the split file -- so a test
+    against this fixture can only pass if explain_eval reads the keys ade_data/ade_eval
+    actually write, not a guessed or remembered name.
+    """
+    ade_dir.mkdir(parents=True, exist_ok=True)
+    records = [
+        {"id": i, "text": f"sentence {i}", "drugs": drugs, "dosages": []}
+        for i, drugs in enumerate(dev_sentences + test_sentences)
+    ]
+    with open(ade_dir / "sentences.jsonl", "w", encoding="utf-8", newline="\n") as f:
+        f.writelines(json.dumps(r) + "\n" for r in records)
+
+    dev_ids = list(range(len(dev_sentences)))
+    test_ids = list(range(len(dev_sentences), len(records)))
+    with open(ade_dir / "split.json", "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"seed": 42, "dev_frac": 0.2, "dev_ids": dev_ids, "test_ids": test_ids}, f)
+
+
 def _args(tmp_path, **overrides):
     synthetic_dir = tmp_path / "synthetic"
     reference_dir = tmp_path / "reference"
@@ -71,11 +104,14 @@ def _args(tmp_path, **overrides):
 
 
 def test_evaluate_runs_end_to_end_and_writes_a_report(tmp_path, monkeypatch):
-    """The whole pipeline on an rxclass-only corpus: no model is reachable, and none is
-    needed, because an RxClass fact takes the template path."""
+    """The whole pipeline on an rxclass-only corpus: describing any medication takes the
+    template path and calls no model -- the one call this run does make is the eval
+    runner's own warm-up ping (extract_llm.warm_up), tolerated here, not a describe call."""
 
-    def no_ollama(*args, **kwargs):
-        raise AssertionError("the template path must not call a model")
+    def no_ollama(system, user, schema, **kwargs):
+        if user == extract_llm.WARM_UP_USER_MESSAGE:
+            return {"ok": "ok"}
+        raise AssertionError("the template path must not call a model to describe a drug")
 
     monkeypatch.setattr(extract_llm, "chat_json", no_ollama)
     argv, report_path = _args(tmp_path)
@@ -118,6 +154,38 @@ def test_a_missing_ade_split_degrades_to_an_empty_coverage_count(tmp_path, monke
     report = explain_eval.main(argv)
     assert report["coverage_ade_dev"]["coverage"] is None
     assert report["coverage_synthetic"]["n_distinct_drugs"] == 1
+    retrieval.clear_retriever_cache()
+
+
+def test_ade_dev_coverage_reads_the_real_split_file_shape(tmp_path, monkeypatch):
+    """Regression test: split.json carries `dev_ids`/`test_ids` (ade_data.py,
+    ade_eval.select_records), never a bare `dev`/`test` key. This fixture is written in
+    ade_data's actual on-disk shape rather than a convenient guess, so a lookup against the
+    wrong key reproduces the real `KeyError` rather than silently passing.
+
+    The corpus (from `_args`) only has a passage for "metoprolol", so dev-only filtering and
+    "test leaked into dev" are numerically distinguishable, not just non-crashing: dev names
+    only "warfarin" (uncovered) gives coverage 0/1; if the test-split "metoprolol" sentence
+    leaked in too, coverage would read 1/2 instead.
+    """
+    monkeypatch.setattr(extract_llm, "chat_json", lambda *a, **k: {"description": "x"})
+    argv, _ = _args(tmp_path)
+
+    ade_dir = tmp_path / "ade"
+    _write_ade_split(
+        ade_dir,
+        dev_sentences=[["warfarin"]],
+        test_sentences=[["metoprolol"]],  # must NOT be counted -- it's test, not dev
+    )
+    argv = [a if a != str(tmp_path / "ade-does-not-exist") else str(ade_dir) for a in argv]
+
+    report = explain_eval.main(argv)
+
+    assert report["coverage_ade_dev"] == {
+        "n_distinct_drugs": 1,
+        "n_with_an_eligible_passage": 0,
+        "coverage": 0.0,
+    }
     retrieval.clear_retriever_cache()
 
 
@@ -188,4 +256,194 @@ def test_audit_write_then_summarize_reports_counts_only(tmp_path, monkeypatch, c
     assert result["verdicts"]["yes"] == 1
     assert result["says_only_what_the_passage_says_rate"] == 1.0
     assert "beta blocker" not in printed
+    retrieval.clear_retriever_cache()
+
+
+# --- generated-token counts in the report ----------------------------------------------------
+
+
+def test_token_block_reports_counts_only_and_none_when_empty():
+    assert explain_eval._token_block([]) == {
+        "n_calls": 0,
+        "total_tokens": 0,
+        "avg_tokens": None,
+        "median_tokens": None,
+        "p95_tokens": None,
+    }
+    block = explain_eval._token_block([100, 200, 300])
+    assert block == {
+        "n_calls": 3,
+        "total_tokens": 600,
+        "avg_tokens": 200,
+        "median_tokens": 200,
+        "p95_tokens": 300,
+    }
+
+
+def test_generation_tokens_is_all_zero_when_only_the_template_path_runs(tmp_path, monkeypatch):
+    """No *describe* call, no tokens -- the rxclass-only corpus used by `_args` never reaches
+    chat_json for an actual drug description, so the block must read as genuinely empty.
+    (The run's own warm-up ping is tolerated -- see the module docstring note above -- and is
+    excluded from this count on its own: it never passes a `stats` object to record into.)"""
+
+    def no_ollama(system, user, schema, **kwargs):
+        if user == extract_llm.WARM_UP_USER_MESSAGE:
+            return {"ok": "ok"}
+        raise AssertionError("the template path must not call a model to describe a drug")
+
+    monkeypatch.setattr(extract_llm, "chat_json", no_ollama)
+    argv, _ = _args(tmp_path)
+
+    report = explain_eval.main(argv)
+
+    assert report["generation_tokens"] == {
+        "n_calls": 0,
+        "total_tokens": 0,
+        "avg_tokens": None,
+        "median_tokens": None,
+        "p95_tokens": None,
+    }
+    retrieval.clear_retriever_cache()
+
+
+def test_generated_tokens_are_recorded_through_one_shared_stats_object(tmp_path, monkeypatch):
+    """Pins the wiring, not extract_llm's own token-counting (covered in
+    tests/test_extract_llm.py): every model call in a run must report into the SAME
+    GenerationStats, not a fresh one per call that gets silently discarded."""
+    seen_stats = []
+
+    def fake_chat_json(system, user, schema, *, model=None, stats=None, **kwargs):
+        if user == extract_llm.WARM_UP_USER_MESSAGE:
+            return {"ok": "ok"}  # the run's own warm-up ping, not a describe call
+        seen_stats.append(stats)
+        if stats is not None:
+            stats.record(123)
+        return {"description": "Metoprolol is a beta blocker."}
+
+    monkeypatch.setattr(extract_llm, "chat_json", fake_chat_json)
+
+    synthetic_dir = tmp_path / "synthetic"
+    reference_dir = tmp_path / "reference"
+    _write_documents(synthetic_dir / "documents_train.jsonl", [_document()])
+    _write_corpus(reference_dir, [_medquad_passage()])  # forces the model path
+    argv = [
+        "--synthetic-dir",
+        str(synthetic_dir),
+        "--ade-dir",
+        str(tmp_path / "ade-does-not-exist"),
+        "--reference-dir",
+        str(reference_dir),
+        "--report",
+        str(tmp_path / "report.json"),
+        "--no-intro",
+    ]
+
+    report = explain_eval.main(argv)
+
+    assert seen_stats, "the model path should have called chat_json at least once"
+    assert all(s is seen_stats[0] for s in seen_stats), "every call must share one stats object"
+    assert report["generation_tokens"]["n_calls"] == len(seen_stats)
+    assert report["generation_tokens"]["total_tokens"] == 123 * len(seen_stats)
+    retrieval.clear_retriever_cache()
+
+
+def test_the_printed_report_mentions_token_counts_without_generated_text(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        extract_llm, "chat_json", lambda *a, **k: {"description": "Metoprolol is a beta blocker."}
+    )
+    synthetic_dir = tmp_path / "synthetic"
+    reference_dir = tmp_path / "reference"
+    _write_documents(synthetic_dir / "documents_train.jsonl", [_document()])
+    _write_corpus(reference_dir, [_medquad_passage()])
+    argv = [
+        "--synthetic-dir",
+        str(synthetic_dir),
+        "--ade-dir",
+        str(tmp_path / "ade-does-not-exist"),
+        "--reference-dir",
+        str(reference_dir),
+        "--report",
+        str(tmp_path / "report.json"),
+        "--no-intro",
+    ]
+
+    capsys.readouterr()
+    explain_eval.main(argv)
+    printed = capsys.readouterr().out
+
+    assert "Generated tokens per local-model call" in printed
+    assert "beta blocker" not in printed
+    retrieval.clear_retriever_cache()
+
+
+# --- resolve_generation_model: the model-selection decision, read like resolve_medquad_revision -
+
+
+def test_generation_model_comes_from_params_when_the_flag_is_absent(tmp_path):
+    """So `make explain-eval` and a direct library call agree on the recorded decision
+    without the Makefile restating it -- mirrors reference_corpus.resolve_medquad_revision."""
+    params = tmp_path / "params.yaml"
+    params.write_text("explain:\n  generation_model: some-model:7b\n", encoding="utf-8")
+    assert explain_eval.resolve_generation_model(None, params) == "some-model:7b"
+
+
+def test_an_explicit_model_flag_wins_over_params(tmp_path):
+    params = tmp_path / "params.yaml"
+    params.write_text("explain:\n  generation_model: some-model:7b\n", encoding="utf-8")
+    assert explain_eval.resolve_generation_model("other-model:4b", params) == "other-model:4b"
+
+
+def test_an_unset_or_missing_params_file_falls_back_to_the_library_default(tmp_path):
+    empty_params = tmp_path / "params.yaml"
+    empty_params.write_text("explain:\n  generation_model: null\n", encoding="utf-8")
+    assert (
+        explain_eval.resolve_generation_model(None, empty_params)
+        == extract_llm.DEFAULT_GENERATION_MODEL
+    )
+    assert (
+        explain_eval.resolve_generation_model(None, tmp_path / "missing.yaml")
+        == extract_llm.DEFAULT_GENERATION_MODEL
+    )
+
+
+def test_main_resolves_the_model_from_params_without_an_explicit_flag(tmp_path, monkeypatch):
+    """End to end through the CLI: --model omitted still runs with a real, resolved model
+    name (params.yaml's recorded decision), not a None that would reach chat_json broken."""
+    seen_models = []
+
+    def fake_chat_json(system, user, schema, *, model=None, **kwargs):
+        seen_models.append(model)
+        if user == extract_llm.WARM_UP_USER_MESSAGE:
+            return {"ok": "ok"}
+        return {"description": "Metoprolol is a beta blocker."}
+
+    monkeypatch.setattr(extract_llm, "chat_json", fake_chat_json)
+
+    params_path = tmp_path / "params.yaml"
+    params_path.write_text("explain:\n  generation_model: resolved-model:1b\n", encoding="utf-8")
+
+    synthetic_dir = tmp_path / "synthetic"
+    reference_dir = tmp_path / "reference"
+    _write_documents(synthetic_dir / "documents_train.jsonl", [_document()])
+    _write_corpus(reference_dir, [_medquad_passage()])
+    argv = [
+        "--synthetic-dir",
+        str(synthetic_dir),
+        "--ade-dir",
+        str(tmp_path / "ade-does-not-exist"),
+        "--reference-dir",
+        str(reference_dir),
+        "--report",
+        str(tmp_path / "report.json"),
+        "--params-path",
+        str(params_path),
+        "--no-intro",
+    ]
+
+    explain_eval.main(argv)
+
+    assert seen_models, "chat_json should have been called at least once"
+    assert all(m == "resolved-model:1b" for m in seen_models)
     retrieval.clear_retriever_cache()

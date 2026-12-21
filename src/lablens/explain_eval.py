@@ -42,7 +42,16 @@ import time
 from pathlib import Path
 from typing import Any
 
-from lablens import ade_data, explanations, extract_cascade, faithfulness, retrieval, summary
+from lablens import (
+    ade_data,
+    ade_eval,
+    explanations,
+    extract_cascade,
+    extract_llm,
+    faithfulness,
+    retrieval,
+    summary,
+)
 from lablens.synthetic_eval import _load_jsonl
 
 logger = logging.getLogger(__name__)
@@ -51,6 +60,7 @@ DEFAULT_SYNTHETIC_DIR = Path("data/synthetic")
 DEFAULT_ADE_DIR = Path("data/ade")
 DEFAULT_REPORT_PATH = Path("reports/explain_eval/explain_eval_report.json")
 DEFAULT_AUDIT_PATH = Path("reports/explain_eval/audit_sample.csv")
+DEFAULT_PARAMS_PATH = Path("params.yaml")
 
 # Pre-registered before the first run (docs/architecture.md). A documented policy value, not
 # a measurement: generation latency on CPU has never been measured, so this states what the
@@ -75,6 +85,32 @@ AUDIT_COLUMNS = (
 )
 
 
+def resolve_generation_model(explicit: str | None, params_path: Path) -> str:
+    """The model for this run: the `--model` flag if given, else params.yaml's recorded
+    decision (`explain.generation_model`, docs/architecture.md section 10b), else the
+    library's own default.
+
+    Mirrors `reference_corpus.resolve_medquad_revision`'s pattern exactly: an eval/CLI script
+    may read params.yaml for its own flag default; the library modules
+    (`lablens.explanations`, `lablens.summary`) never do, since they are a future serving path
+    and must not depend on pyyaml the way `lablens.retrieval` already must not.
+    """
+    if explicit:
+        return explicit
+    try:
+        import yaml
+    except ImportError:
+        logger.warning("pyyaml not installed; using the library default generation model")
+        return extract_llm.DEFAULT_GENERATION_MODEL
+    try:
+        with open(params_path, encoding="utf-8") as f:
+            model = (yaml.safe_load(f) or {}).get("explain", {}).get("generation_model")
+    except FileNotFoundError:
+        logger.warning("%s not found; using the library default generation model", params_path)
+        return extract_llm.DEFAULT_GENERATION_MODEL
+    return model or extract_llm.DEFAULT_GENERATION_MODEL
+
+
 def _percentile(values: list[float], fraction: float) -> float | None:
     if not values:
         return None
@@ -88,6 +124,22 @@ def _latency_block(durations: list[float]) -> dict[str, float | None]:
         "avg_seconds": statistics.fmean(durations) if durations else None,
         "median_seconds": statistics.median(durations) if durations else None,
         "p95_seconds": _percentile(durations, 0.95),
+    }
+
+
+def _token_block(tokens_per_call: list[int]) -> dict[str, float | int | None]:
+    """Generated-token counts per local-model call, same avg/median/p95 shape as
+    `_latency_block`. The number that makes hidden reasoning visible: a call spending most
+    of its tokens on reasoning the project asked it to suppress (`think: False`) shows up
+    here as a high per-call count even when nothing about the call otherwise looks wrong --
+    see extract_llm.chat_json and tests/test_extract_llm.py for what is and isn't verified
+    about whether Ollama actually honours that flag."""
+    return {
+        "n_calls": len(tokens_per_call),
+        "total_tokens": sum(tokens_per_call),
+        "avg_tokens": statistics.fmean(tokens_per_call) if tokens_per_call else None,
+        "median_tokens": statistics.median(tokens_per_call) if tokens_per_call else None,
+        "p95_tokens": _percentile(tokens_per_call, 0.95),
     }
 
 
@@ -125,8 +177,15 @@ def evaluate_documents(
     Status accuracy is scored against the synthetic gold `action`, matched by drug name
     within the document -- the grouping a reader sees is only as good as the `action` behind
     it, and that is measured at 0.607 (docs/architecture.md section 6).
+
+    Warms up `model` once before the timed loop (`extract_llm.warm_up`), so the measured
+    one-time load cost (~27s for the default model) lands outside every reported latency and
+    outside any one call's timeout budget, rather than on whichever document happens to come
+    first.
     """
+    extract_llm.warm_up(model)
     stats = faithfulness.FaithfulnessStats()
+    generation_stats = extract_llm.GenerationStats()
     by_path: dict[str, int] = {"template": 0, "model": 0}
     by_abstain_reason: dict[str, int] = {}
     raw_grades: list[float] = []
@@ -147,7 +206,12 @@ def evaluate_documents(
         for med in medications:
             started = time.perf_counter()
             explanation = explanations.explain(
-                med, retriever, model=model, reference_dir=reference_dir, stats=stats
+                med,
+                retriever,
+                model=model,
+                reference_dir=reference_dir,
+                stats=stats,
+                generation_stats=generation_stats,
             )
             per_explanation_seconds.append(time.perf_counter() - started)
             explained.append(explanation)
@@ -169,7 +233,11 @@ def evaluate_documents(
         if with_intro:
             intro_attempted += 1
             if summary.generate_intro(
-                groups, len(summary.collect_allergies(record["text"])), model=model, stats=stats
+                groups,
+                len(summary.collect_allergies(record["text"])),
+                model=model,
+                stats=stats,
+                generation_stats=generation_stats,
             ):
                 intro_shown += 1
         per_document_seconds.append(time.perf_counter() - document_started)
@@ -220,6 +288,7 @@ def evaluate_documents(
         },
         "latency_per_explanation": _latency_block(per_explanation_seconds),
         "latency_per_document": _latency_block(per_document_seconds),
+        "generation_tokens": _token_block(generation_stats.tokens_per_call),
     }
 
 
@@ -266,6 +335,7 @@ def format_report(report: dict[str, Any]) -> str:
     intro = report["summary_intro"]
     per_explanation = report["latency_per_explanation"]
     per_document = report["latency_per_document"]
+    tokens = report["generation_tokens"]
 
     lines: list[str] = []
     add = lines.append
@@ -319,6 +389,17 @@ def format_report(report: dict[str, Any]) -> str:
         f"  budget: {LATENCY_BUDGET_SECONDS_PER_EXPLANATION}s avg per explanation "
         f"-> {report['latency_budget']}"
     )
+    add("")
+    add("=== Generated tokens per local-model call ===")
+    add(
+        f"  calls: {tokens['n_calls']}  total: {tokens['total_tokens']}  "
+        f"avg: {_fmt(tokens['avg_tokens'])}  p95: {_fmt(tokens['p95_tokens'])}"
+    )
+    add(
+        "  a call spending most of its budget on hidden reasoning shows up here as a high "
+        "per-call count, regardless of 'think: False' in the request -- see "
+        "tests/test_extract_llm.py for what that flag is and isn't verified to do."
+    )
     return "\n".join(lines)
 
 
@@ -348,13 +429,15 @@ def _run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
     ade_split = args.ade_dir / "split.json"
     if ade_sentences.exists() and ade_split.exists():
         all_records = ade_data.load_sentences(ade_sentences)
-        dev_ids = set(ade_data.load_split(ade_split)["dev"])
-        dev_drugs = [
-            drug
-            for record in all_records
-            if record["id"] in dev_ids
-            for drug in record.get("drugs", [])
-        ]
+        split_data = ade_data.load_split(ade_split)
+        # Reuses ade_eval's own split selection rather than re-deriving the dev-id lookup
+        # here: that function is what the rest of the project already trusts to know the
+        # split file's real shape (`{dev,test}_ids`, not `{dev,test}`), and a second,
+        # independent reading of it is exactly how this drifted out of sync before.
+        dev_records, _ = ade_eval.select_records(
+            all_records, split_data, sample_size=None, split="dev"
+        )
+        dev_drugs = [drug for record in dev_records for drug in record.get("drugs", [])]
         coverage_ade = retrieval_coverage(dev_drugs, retriever)
     else:
         logger.warning("ADE dev not present; skipping its coverage count")
@@ -473,7 +556,16 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     parser.add_argument("--synthetic-dir", type=Path, default=DEFAULT_SYNTHETIC_DIR)
     parser.add_argument("--ade-dir", type=Path, default=DEFAULT_ADE_DIR)
     parser.add_argument("--reference-dir", type=Path, default=retrieval.DEFAULT_REFERENCE_DIR)
-    parser.add_argument("--model", default="qwen3:4b")
+    parser.add_argument(
+        "--model",
+        default=None,
+        help=(
+            "Generation model for explanations/summary. Default: params.yaml's "
+            "explain.generation_model, else the library default "
+            "(lablens.extract_llm.DEFAULT_GENERATION_MODEL)."
+        ),
+    )
+    parser.add_argument("--params-path", type=Path, default=DEFAULT_PARAMS_PATH)
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT_PATH)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--no-intro", action="store_true")
@@ -487,6 +579,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         choices=["evaluate", "audit-write", "audit-summarize"],
     )
     args = parser.parse_args(argv if argv is not None else sys.argv[1:])
+    args.model = resolve_generation_model(args.model, args.params_path)
 
     if args.command == "audit-write":
         return _audit_write(args)
