@@ -13,41 +13,51 @@
     "n_distinct_drugs": 147,
     "n_with_an_eligible_passage": 146
   },
+  "description_cache": {
+    "enabled": true,
+    "failures": 0,
+    "hits": 1129,
+    "misses": 125,
+    "writes": 125
+  },
   "descriptions_by_path": {
-    "model": 1017,
-    "template": 420
+    "model": 1013,
+    "template": 424
   },
   "faithfulness": {
     "empty_generations": 0,
+    "generator_unavailable": 0,
     "missing_citations": 0,
-    "n_checked": 1453,
-    "n_rejected": 236,
-    "off_subject_drugs": 294,
-    "pass_rate": 0.8375774260151411,
+    "n_checked": 1254,
+    "n_rejected": 241,
+    "n_rejected_and_abstained": 0,
+    "n_rejected_shown_via_template_fallback": 241,
+    "off_subject_drugs": 299,
+    "pass_rate": 0.8078149920255183,
     "ungrounded_drugs": 0,
     "ungrounded_numbers": 0
   },
   "generation_tokens": {
-    "avg_tokens": 29.27598072952512,
-    "median_tokens": 28,
-    "n_calls": 1453,
-    "p95_tokens": 47,
-    "total_tokens": 42538
+    "avg_tokens": 24.744615384615386,
+    "median_tokens": 22,
+    "n_calls": 325,
+    "p95_tokens": 44,
+    "total_tokens": 8042
   },
   "grouping_accuracy": {
     "accuracy": 0.6072013093289689,
     "n_scorable": 611
   },
-  "latency_budget": "OVER BUDGET",
+  "latency_budget": "WITHIN BUDGET",
   "latency_per_document": {
-    "avg_seconds": 82.86226384699883,
-    "median_seconds": 51.565912199992454,
-    "p95_seconds": 147.20254989998648
+    "avg_seconds": 12.503526856499084,
+    "median_seconds": 6.215280700009316,
+    "p95_seconds": 36.35125079998397
   },
   "latency_per_explanation": {
-    "avg_seconds": 10.58509783995871,
-    "median_seconds": 7.967233600007603,
-    "p95_seconds": 15.762676600017585
+    "avg_seconds": 0.8655784435469129,
+    "median_seconds": 0.0009442000009585172,
+    "p95_seconds": 8.42603970001801
   },
   "n_descriptions_shown": 1437,
   "n_documents": 200,
@@ -57,7 +67,7 @@
     "summary": "summary-v1"
   },
   "readability": {
-    "fraction_masked_at_or_below_target": 0.4968684759916493,
+    "fraction_masked_at_or_below_target": 0.4954766875434934,
     "median_grade_masked": 8.009090909090911,
     "median_grade_raw": 10.723333333333333,
     "n_scored": 1437,
@@ -65,7 +75,10 @@
   },
   "reference_index_sha256": "cf0d66d2e9e49dca95f3d07ddee7ec259e03380b5d06319a1ef4d70ddeb4d26e",
   "summary_intro": {
+    "generator_unavailable": 0,
     "n_attempted": 200,
+    "n_checked": 200,
+    "n_rejected": 0,
     "n_shown": 200,
     "rate": 1.0
   }
