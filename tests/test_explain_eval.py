@@ -97,6 +97,10 @@ def _args(tmp_path, **overrides):
         str(reference_dir),
         "--report",
         str(tmp_path / "report.json"),
+        # Never the real data/description_cache default -- every test must stay isolated to
+        # tmp_path, the same reason every other dir above is passed explicitly.
+        "--cache-dir",
+        str(tmp_path / "description_cache"),
         "--no-intro",
     ]
     argv.extend(overrides.get("extra", []))
@@ -335,6 +339,8 @@ def test_generated_tokens_are_recorded_through_one_shared_stats_object(tmp_path,
         str(reference_dir),
         "--report",
         str(tmp_path / "report.json"),
+        "--cache-dir",
+        str(tmp_path / "description_cache"),
         "--no-intro",
     ]
 
@@ -366,6 +372,8 @@ def test_the_printed_report_mentions_token_counts_without_generated_text(
         str(reference_dir),
         "--report",
         str(tmp_path / "report.json"),
+        "--cache-dir",
+        str(tmp_path / "description_cache"),
         "--no-intro",
     ]
 
@@ -439,6 +447,8 @@ def test_main_resolves_the_model_from_params_without_an_explicit_flag(tmp_path, 
         str(tmp_path / "report.json"),
         "--params-path",
         str(params_path),
+        "--cache-dir",
+        str(tmp_path / "description_cache"),
         "--no-intro",
     ]
 
@@ -446,4 +456,118 @@ def test_main_resolves_the_model_from_params_without_an_explicit_flag(tmp_path, 
 
     assert seen_models, "chat_json should have been called at least once"
     assert all(m == "resolved-model:1b" for m in seen_models)
+    retrieval.clear_retriever_cache()
+
+
+# --- the description cache -------------------------------------------------------------------
+
+
+def test_no_cache_flag_disables_the_cache_and_reports_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(extract_llm, "chat_json", lambda *a, **k: {"description": "x"})
+    argv, _ = _args(tmp_path, extra=["--no-cache"])
+
+    report = explain_eval.main(argv)
+
+    assert report["description_cache"] == {
+        "enabled": False,
+        "hits": 0,
+        "misses": 0,
+        "writes": 0,
+        "failures": 0,
+    }
+    assert not (tmp_path / "description_cache").exists()
+    retrieval.clear_retriever_cache()
+
+
+def test_a_repeated_drug_across_documents_is_served_from_the_cache(tmp_path, monkeypatch):
+    """The effect being measured: the same drug explained across two documents should cost one
+    real model call, not two, once the cache is warm within a single run."""
+    calls = []
+
+    def fake_chat_json(system, user, schema, *, model=None, stats=None, **kwargs):
+        if user == extract_llm.WARM_UP_USER_MESSAGE:
+            return {"ok": "ok"}
+        calls.append(1)
+        if stats is not None:
+            stats.record(123)
+        return {"description": "Metoprolol is a beta blocker."}
+
+    monkeypatch.setattr(extract_llm, "chat_json", fake_chat_json)
+
+    synthetic_dir = tmp_path / "synthetic"
+    reference_dir = tmp_path / "reference"
+    _write_documents(
+        synthetic_dir / "documents_train.jsonl",
+        [_document("synth-train-0001"), _document("synth-train-0002")],
+    )
+    _write_corpus(reference_dir, [_medquad_passage()])  # forces the model path
+    argv = [
+        "--synthetic-dir",
+        str(synthetic_dir),
+        "--ade-dir",
+        str(tmp_path / "ade-does-not-exist"),
+        "--reference-dir",
+        str(reference_dir),
+        "--report",
+        str(tmp_path / "report.json"),
+        "--cache-dir",
+        str(tmp_path / "description_cache"),
+        "--no-intro",
+    ]
+
+    report = explain_eval.main(argv)
+
+    assert report["n_documents"] == 2
+    assert len(calls) == 1, "the second document's identical drug should hit the cache"
+    assert report["description_cache"]["enabled"] is True
+    assert report["description_cache"]["hits"] == 1
+    assert report["description_cache"]["misses"] == 1
+    assert report["generation_tokens"]["n_calls"] == 1
+    retrieval.clear_retriever_cache()
+
+
+def test_description_cache_block_is_counts_only(tmp_path, monkeypatch):
+    """Privacy contract: the same counts-only rule as every other block in this report
+    (docs/architecture.md section 11)."""
+    monkeypatch.setattr(extract_llm, "chat_json", lambda *a, **k: {"description": "x"})
+    argv, _ = _args(tmp_path)
+
+    report = explain_eval.main(argv)
+    cache_block = report["description_cache"]
+
+    assert set(cache_block) == {"enabled", "hits", "misses", "writes", "failures"}
+    assert all(isinstance(v, (bool, int)) for v in cache_block.values())
+    retrieval.clear_retriever_cache()
+
+
+def test_the_printed_report_mentions_the_cache_without_generated_text(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        extract_llm, "chat_json", lambda *a, **k: {"description": "Metoprolol is a beta blocker."}
+    )
+    synthetic_dir = tmp_path / "synthetic"
+    reference_dir = tmp_path / "reference"
+    _write_documents(synthetic_dir / "documents_train.jsonl", [_document()])
+    _write_corpus(reference_dir, [_medquad_passage()])
+    argv = [
+        "--synthetic-dir",
+        str(synthetic_dir),
+        "--ade-dir",
+        str(tmp_path / "ade-does-not-exist"),
+        "--reference-dir",
+        str(reference_dir),
+        "--report",
+        str(tmp_path / "report.json"),
+        "--cache-dir",
+        str(tmp_path / "description_cache"),
+        "--no-intro",
+    ]
+
+    capsys.readouterr()
+    explain_eval.main(argv)
+    printed = capsys.readouterr().out
+
+    assert "Description cache" in printed
+    assert "beta blocker" not in printed
     retrieval.clear_retriever_cache()

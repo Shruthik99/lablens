@@ -28,9 +28,11 @@ never judges whether a dose is right or a combination is risky.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 
-from lablens import extract_llm, faithfulness, retrieval
+from lablens import description_cache, extract_llm, faithfulness, retrieval
+from lablens.fetching import JsonCache
 from lablens.retrieval import RetrievalResult, Retriever
 from lablens.schema import (
     Action,
@@ -247,6 +249,62 @@ def _generate(
     return (parsed.get("description") or "").strip()
 
 
+def _generate_and_check(
+    best: RetrievalResult,
+    med: Medication,
+    query: retrieval.Query,
+    query_names: frozenset[str],
+    model: str,
+    generation_stats: extract_llm.GenerationStats | None,
+    stats: faithfulness.FaithfulnessStats | None,
+    cache: JsonCache | None,
+) -> tuple[str, faithfulness.CheckResult]:
+    """Generate and gate-check one description, through `cache` when given.
+
+    A cache hit must reproduce the exact same text, gate verdict, and `FaithfulnessStats`
+    deltas a fresh, uncached call over the same inputs would have produced
+    (docs/architecture.md section 10b) -- so a hit replays the stats captured in a scratch
+    `FaithfulnessStats` at write time, rather than skipping the check's bookkeeping along with
+    the model call it also skips.
+
+    `extract_llm.OllamaNotRunningError` raised inside the loader propagates straight out of
+    `JsonCache.fetch` (it has no try/except around the loader call), so a transient "model
+    unreachable" is never written to disk -- the same principle as `fetching.FETCH_FAILED`,
+    reused for free rather than re-implemented here.
+    """
+    allowed = _allowed_source(med, best, query_names)
+    if cache is None:
+        generated = _generate(best.passage.text, med.drug, query, model, generation_stats)
+        result = faithfulness.check(generated, allowed, citation_id=best.passage.id, stats=stats)
+        return generated, result
+
+    key = description_cache.cache_key(
+        drug=med.drug,
+        citation_id=best.passage.id,
+        passage_text=best.passage.text,
+        model=model,
+        prompt_version=PROMPT_VERSION,
+        num_predict=extract_llm.DEFAULT_NUM_PREDICT,
+    )
+
+    def loader() -> dict:
+        generated = _generate(best.passage.text, med.drug, query, model, generation_stats)
+        scratch = faithfulness.FaithfulnessStats()
+        result = faithfulness.check(generated, allowed, citation_id=best.passage.id, stats=scratch)
+        return {
+            "text": generated,
+            "passed": result.passed,
+            "reasons": result.reasons,
+            "stats_delta": dataclasses.asdict(scratch),
+        }
+
+    payload = cache.fetch(key, loader)
+    if stats is not None:
+        for field_name, delta in payload["stats_delta"].items():
+            setattr(stats, field_name, getattr(stats, field_name) + delta)
+    return payload["text"], faithfulness.CheckResult(payload["passed"], payload["reasons"])
+
+
 def describe(
     med: Medication,
     retriever: Retriever,
@@ -255,6 +313,7 @@ def describe(
     reference_dir=retrieval.DEFAULT_REFERENCE_DIR,
     stats: faithfulness.FaithfulnessStats | None = None,
     generation_stats: extract_llm.GenerationStats | None = None,
+    cache: JsonCache | None = None,
 ) -> GeneralDescription:
     """The general half: what this medicine is, from the reference corpus.
 
@@ -267,6 +326,11 @@ def describe(
     `generation_stats`, when given, records the generated-token count of the one model call
     this can make (the template path makes none). Counts only -- see
     `extract_llm.GenerationStats`.
+
+    `cache`, when given, is a `fetching.JsonCache` keyed by drug + citation + passage content +
+    model + prompt version (`description_cache.cache_key`) -- never by anything patient-specific,
+    so the same drug's description is reused across patients and documents. `None` (the
+    default) disables it, and behavior is identical to not having a cache at all.
     """
     learn_more_url = retrieval.medlineplus_url(med.rxcui, reference_dir)
     results = retrieval.search(med, retriever)
@@ -288,7 +352,9 @@ def describe(
 
     best = model_results[0]
     try:
-        generated = _generate(best.passage.text, med.drug, query, model, generation_stats)
+        generated, result = _generate_and_check(
+            best, med, query, query_names, model, generation_stats, stats, cache
+        )
     except extract_llm.OllamaNotRunningError:
         logger.warning("local model unreachable; falling back for this medication")
         if stats is not None:
@@ -298,12 +364,6 @@ def describe(
             return _described(fallback.passage.text, fallback, "template", learn_more_url)
         return _abstain("generator_unavailable", learn_more_url)
 
-    result = faithfulness.check(
-        generated,
-        _allowed_source(med, best, query_names),
-        citation_id=best.passage.id,
-        stats=stats,
-    )
     if not result.passed:
         if template_results:
             fallback = template_results[0]
@@ -321,8 +381,13 @@ def explain(
     reference_dir=retrieval.DEFAULT_REFERENCE_DIR,
     stats: faithfulness.FaithfulnessStats | None = None,
     generation_stats: extract_llm.GenerationStats | None = None,
+    cache: JsonCache | None = None,
 ) -> MedicationExplanation:
-    """One medication, fully rendered: deterministic facts plus the general description."""
+    """One medication, fully rendered: deterministic facts plus the general description.
+
+    `facts` is always rendered fresh from `med` -- `cache` reaches only `describe`'s general
+    description, never the patient-specific half.
+    """
     return MedicationExplanation(
         medication=med,
         facts=render_facts(med),
@@ -334,5 +399,6 @@ def explain(
             reference_dir=reference_dir,
             stats=stats,
             generation_stats=generation_stats,
+            cache=cache,
         ),
     )

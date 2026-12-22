@@ -2,7 +2,7 @@
 
 Runnable as:
     python -m lablens.explain_eval [--synthetic-dir data/synthetic] [--reference-dir ...]
-        [--limit N] [--no-intro] [--report PATH]
+        [--limit N] [--no-intro] [--report PATH] [--cache-dir PATH|--no-cache|--refresh-cache]
     python -m lablens.explain_eval audit-write [--n 30] [--out PATH]
     python -m lablens.explain_eval audit-summarize [--path PATH]
 
@@ -45,6 +45,7 @@ from typing import Any
 from lablens import (
     ade_data,
     ade_eval,
+    description_cache,
     explanations,
     extract_cascade,
     extract_llm,
@@ -52,6 +53,7 @@ from lablens import (
     retrieval,
     summary,
 )
+from lablens.fetching import JsonCache
 from lablens.synthetic_eval import _load_jsonl
 
 logger = logging.getLogger(__name__)
@@ -143,6 +145,17 @@ def _token_block(tokens_per_call: list[int]) -> dict[str, float | int | None]:
     }
 
 
+def _cache_block(cache: JsonCache | None) -> dict[str, bool | int]:
+    """Hit/miss/write/failure counts for the description cache -- the before/after numbers for
+    comparing against a run with `cache=None` (or `--no-cache`): same `n_descriptions_shown`,
+    `descriptions_by_path`, `abstentions_by_reason` and `faithfulness` block, fewer
+    `generation_tokens.n_calls` and lower `latency_per_explanation`
+    (docs/architecture.md section 10b, "Description cache")."""
+    if cache is None or not cache.enabled:
+        return {"enabled": False, "hits": 0, "misses": 0, "writes": 0, "failures": 0}
+    return {"enabled": True, **cache.stats()}
+
+
 def retrieval_coverage(drug_names: list[str], retriever: retrieval.Retriever) -> dict[str, Any]:
     """How many distinct drugs have at least one eligible reference passage.
 
@@ -171,6 +184,7 @@ def evaluate_documents(
     model: str,
     with_intro: bool,
     reference_dir: Path,
+    cache: JsonCache | None = None,
 ) -> dict[str, Any]:
     """Generate explanations for every document and score the run.
 
@@ -182,6 +196,10 @@ def evaluate_documents(
     one-time load cost (~27s for the default model) lands outside every reported latency and
     outside any one call's timeout budget, rather than on whichever document happens to come
     first.
+
+    `cache`, when given, is passed straight through to `explanations.explain` -- see
+    `description_cache.cache_key` for what it keys on. `None` (the default) disables it and
+    reproduces the uncached behavior this script always had.
     """
     extract_llm.warm_up(model)
     stats = faithfulness.FaithfulnessStats()
@@ -217,6 +235,7 @@ def evaluate_documents(
                 reference_dir=reference_dir,
                 stats=stats,
                 generation_stats=generation_stats,
+                cache=cache,
             )
             per_explanation_seconds.append(time.perf_counter() - started)
             explained.append(explanation)
@@ -320,6 +339,7 @@ def evaluate_documents(
         "latency_per_explanation": _latency_block(per_explanation_seconds),
         "latency_per_document": _latency_block(per_document_seconds),
         "generation_tokens": _token_block(generation_stats.tokens_per_call),
+        "description_cache": _cache_block(cache),
     }
 
 
@@ -367,6 +387,7 @@ def format_report(report: dict[str, Any]) -> str:
     per_explanation = report["latency_per_explanation"]
     per_document = report["latency_per_document"]
     tokens = report["generation_tokens"]
+    cache = report["description_cache"]
 
     lines: list[str] = []
     add = lines.append
@@ -444,6 +465,19 @@ def format_report(report: dict[str, Any]) -> str:
         "per-call count, regardless of 'think: False' in the request -- see "
         "tests/test_extract_llm.py for what that flag is and isn't verified to do."
     )
+    add("")
+    add("=== Description cache ===")
+    if cache["enabled"]:
+        add(
+            f"  hits: {cache['hits']}  misses: {cache['misses']}  writes: {cache['writes']}  "
+            f"failures: {cache['failures']}"
+        )
+    else:
+        add("  disabled (--no-cache): every description is generated fresh")
+    add(
+        "  a hit must reproduce the same description and gate decision as a miss -- it changes "
+        "latency and call count only (docs/architecture.md section 10b, 'Description cache')."
+    )
     return "\n".join(lines)
 
 
@@ -486,12 +520,14 @@ def _run_evaluation(args: argparse.Namespace) -> dict[str, Any]:
     else:
         logger.warning("ADE dev not present; skipping its coverage count")
 
+    cache = JsonCache(None if args.no_cache else args.cache_dir, refresh=args.refresh_cache)
     report = evaluate_documents(
         records,
         retriever,
         model=args.model,
         with_intro=not args.no_intro,
         reference_dir=args.reference_dir,
+        cache=cache,
     )
     report["coverage_synthetic"] = coverage_synthetic
     report["coverage_ade_dev"] = coverage_ade
@@ -613,6 +649,13 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT_PATH)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--no-intro", action="store_true")
+    parser.add_argument("--cache-dir", type=Path, default=description_cache.DEFAULT_CACHE_DIR)
+    parser.add_argument("--no-cache", action="store_true", help="Disable the description cache.")
+    parser.add_argument(
+        "--refresh-cache",
+        action="store_true",
+        help="Ignore cached descriptions but rewrite them.",
+    )
     parser.add_argument("--n", type=int, default=30, help="audit-write: rows to sample.")
     parser.add_argument("--out", type=Path, default=DEFAULT_AUDIT_PATH)
     parser.add_argument("--path", type=Path, default=DEFAULT_AUDIT_PATH)

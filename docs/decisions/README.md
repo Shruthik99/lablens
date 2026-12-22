@@ -92,6 +92,16 @@ returns verbatim `AllergyMention` spans from `Section.ALLERGIES` chunks, a diffe
 allergy can never become a medication; that invariant has to survive the summary, and a
 separate type is what enforces it.
 
+**Description cache, reversing the earlier "do not cache explanations" call.** *Options:* keep
+explanations uncached as originally decided, or cache the general description once its latency
+was measured. *Choice:* cache the generated text and gate verdict, keyed by drug + citation +
+passage content + model + prompt version -- never anything patient-specific; a rejection is
+cached, a `generator_unavailable` failure is not. *Reason:* the first `explain_eval` run measured
+generation as the dominant, over-budget cost (10.585s avg per explanation), which the original
+"cheap to regenerate" reasoning no longer holds against; a drug's description does not depend on
+the patient, so reuse carries none of the staleness risk that reasoning was guarding against.
+Full write-up: [docs/architecture.md](../architecture.md), section 10b, "Description cache".
+
 **Generation model: qwen2.5:7b-instruct-q4_K_M, not qwen3:4b.** *Options:* keep qwen3:4b and
 work around its reasoning, or switch to a model that does not reason. *Choice:* switched, before
 any `explain_eval` run — recorded as an availability decision, not a result of measured quality.

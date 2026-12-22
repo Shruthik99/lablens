@@ -2,6 +2,7 @@ import pytest
 
 from lablens import explanations, extract_llm, reference_corpus, retrieval
 from lablens.faithfulness import FaithfulnessStats
+from lablens.fetching import JsonCache
 from lablens.schema import Action, Medication, Setting, Status
 
 
@@ -200,3 +201,108 @@ def test_an_abstained_description_cannot_carry_text():
 
     with pytest.raises(ValueError):
         GeneralDescription(text="something", abstained=True, abstain_reason="no_passage")
+
+
+# --- the description cache -------------------------------------------------------------------
+
+
+def test_a_cache_hit_reuses_the_generated_text_without_a_second_model_call(monkeypatch, tmp_path):
+    calls = []
+
+    def stub(*args, **kwargs):
+        calls.append(1)
+        return {"description": "Metoprolol is a heart medicine."}
+
+    monkeypatch.setattr(extract_llm, "chat_json", stub)
+    cache = JsonCache(tmp_path)
+    retriever = _retriever([MEDQUAD])
+
+    first = explanations.describe(_med(), retriever, cache=cache)
+    second = explanations.describe(_med(), retriever, cache=cache)
+
+    assert first.text == second.text == "Metoprolol is a heart medicine."
+    assert len(calls) == 1
+
+
+def test_a_rejected_generation_is_cached_too_including_its_stats(monkeypatch, tmp_path):
+    """A rejection is a real, reproducible model output, not a failure -- regenerating it on
+    every repeat run would waste latency for no new information. Stats after the cached second
+    call must still read as if a fresh check had run (docs/architecture.md section 10b)."""
+    calls = []
+
+    def stub(*args, **kwargs):
+        calls.append(1)
+        return {"description": "Metoprolol is usually 25 mg daily."}
+
+    monkeypatch.setattr(extract_llm, "chat_json", stub)
+    cache = JsonCache(tmp_path)
+    retriever = _retriever([MEDQUAD])
+    stats = FaithfulnessStats()
+
+    first = explanations.describe(_med(), retriever, cache=cache, stats=stats)
+    second = explanations.describe(_med(), retriever, cache=cache, stats=stats)
+
+    assert first.abstain_reason == second.abstain_reason == "failed_check"
+    assert len(calls) == 1
+    assert stats.generations_checked == 2
+    assert stats.generations_rejected == 2
+    # "25 mg" and the "daily" frequency claim are each ungrounded once per check; the cached
+    # second call must replay the same per-cause counts a fresh check would have produced, not
+    # just skip them.
+    assert stats.ungrounded_numbers == 4
+
+
+def test_generator_unavailable_is_never_cached(monkeypatch, tmp_path):
+    """The same principle as `fetching.FETCH_FAILED`: a transient failure must not be served
+    from a single cached call, and must leave nothing on disk."""
+    calls = []
+
+    def unreachable(*args, **kwargs):
+        calls.append(1)
+        raise extract_llm.OllamaNotRunningError("down")
+
+    monkeypatch.setattr(extract_llm, "chat_json", unreachable)
+    cache = JsonCache(tmp_path)
+    retriever = _retriever([MEDQUAD])
+
+    explanations.describe(_med(), retriever, cache=cache)
+    explanations.describe(_med(), retriever, cache=cache)
+
+    assert len(calls) == 2
+    assert list(tmp_path.glob("*.json")) == []
+
+
+def test_two_patients_with_the_same_drug_share_a_cached_description(monkeypatch, tmp_path):
+    """The integration-level proof that a patient fact never enters the cache: `cache_key`
+    takes no patient field at all, so two different records for the same drug collide on
+    purpose, while each record's own `facts` line stays patient-specific."""
+    calls = []
+
+    def stub(*args, **kwargs):
+        calls.append(1)
+        return {"description": "Metoprolol is a heart medicine."}
+
+    monkeypatch.setattr(extract_llm, "chat_json", stub)
+    cache = JsonCache(tmp_path)
+    retriever = _retriever([MEDQUAD])
+
+    patient_a = explanations.explain(
+        _med(strength="25 mg", dosage="1 tablet"), retriever, cache=cache
+    )
+    patient_b = explanations.explain(_med(strength="50 mg", route="oral"), retriever, cache=cache)
+
+    assert patient_a.general.text == patient_b.general.text == "Metoprolol is a heart medicine."
+    assert len(calls) == 1
+    assert patient_a.facts != patient_b.facts
+
+
+def test_identical_output_with_and_without_a_cache(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        extract_llm, "chat_json", lambda *a, **k: {"description": "Metoprolol is a heart medicine."}
+    )
+    retriever = _retriever([MEDQUAD])
+
+    uncached = explanations.describe(_med(), retriever)
+    cached = explanations.describe(_med(), retriever, cache=JsonCache(tmp_path))
+
+    assert uncached == cached

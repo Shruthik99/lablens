@@ -544,8 +544,15 @@ A third is proposed: a **content-addressed chunk cache**, keyed by
 repeatedly within a document and across re-uploads. It stores derived records, not documents, and
 is in-memory and process-local by default. **Not built.**
 
-What is deliberately **not** cached: explanations and answers, which depend on surrounding context
-and are cheap to regenerate relative to the risk of serving a stale one.
+**A fourth is built: the description cache** (`lablens.description_cache`, section 10b below).
+This reverses an earlier call on this page -- explanations were deliberately left uncached on the
+reasoning that they were "cheap to regenerate relative to the risk of serving a stale one." The
+first `explain_eval` run measured that assumption directly and found the opposite: generation is
+the dominant cost (10.585s average per explanation, over the 5s budget) and a drug's general
+description does not depend on which patient's document it came from, so caching it carries none
+of the staleness risk the original reasoning was guarding against. What changed is the
+measurement, not the principle -- a patient fact is still never cached; see section 10b for the
+boundary.
 
 ## 10. Cost and latency
 
@@ -790,6 +797,113 @@ made — exactly §10b's own documented limitation, now with a first measurement
 than only an argument. An automated entailment check remains future work, not built here, and
 would need its own pre-registered test the way every other gate on this project does. This
 audit is report-only: no prompt, gate rule, or threshold changed as a result.
+
+### Description cache (pre-registered before the comparison run)
+
+The first run above measured generation as the dominant, over-budget cost (10.585s average per
+explanation). A drug's general description depends only on the drug's own name, the cited
+reference passage, the model, and the prompt -- never on anything patient-specific -- so the same
+description is safe to reuse across patients and documents. `lablens.description_cache` adds a
+local disk cache for exactly that half; `render_facts` (the patient-specific half) is untouched
+and stays uncached, since it makes no model call to begin with.
+
+**Key:** `prompt_version | model | num_predict | normalize(drug) | citation_id |
+sha256(passage_text)` (`description_cache.cache_key`). Every generation-affecting knob is folded
+into the key itself -- the same convention the chunk cache above proposes
+(`sha256(chunk_text + model_version)`) -- rather than a separate schema version, so a model,
+prompt, or reference-corpus change invalidates stale entries by construction.
+
+**Value:** the generated text, the faithfulness gate's `passed`/`reasons`, and the exact
+`FaithfulnessStats` deltas a fresh check produced. A **rejected** generation is cached -- it is a
+real, reproducible model output, not a failure, so regenerating it on every repeat run wastes
+latency for no new information. A **`generator_unavailable`** failure (the local model unreachable
+or timed out) is never cached, the same principle as `fetching.FETCH_FAILED`: a transient failure
+must not be frozen in as though it were a fact about the drug.
+
+**Pre-registered invariant:** a cache hit must reproduce the exact same text, gate decision, and
+`FaithfulnessStats` deltas an uncached call over the same inputs would have produced. Caching
+changes latency and model-call count; it must never change a description or a gate decision.
+`explain_eval` reports cache hits/misses/writes alongside latency and `generation_tokens.n_calls`,
+for a before/after comparison against this section's own 1,453-calls / 10.585s-avg baseline --
+report only, no threshold or prompt changed as a result of that comparison.
+
+### Before/after comparison and a determinism diagnostic (2026-12-21)
+
+**Before/after, same `documents_train.jsonl` input, same model, cache enabled vs. disabled:**
+
+| | uncached (baseline above) | cached |
+|---|---|---|
+| `generation_tokens.n_calls` | 1,453 | 325 |
+| latency per explanation, avg | 10.585 s | 0.866 s |
+| `faithfulness.n_checked`, per-medication only | 1,253 | 1,254 |
+| `faithfulness.n_rejected` | 236 | 241 |
+| `descriptions_by_path` (model / template) | 1,017 / 420 | 1,013 / 424 |
+| `n_descriptions_shown` | 1,437 | 1,437 (unchanged) |
+| cache | n/a | hits 1,129 / misses 125 / writes 125 / failures 0 |
+
+Call count and latency moved exactly as predicted, and `n_descriptions_shown` -- the
+reader-visible outcome -- is unchanged, as the pre-registered invariant requires. `n_checked`'s
+two runs are not directly comparable as raw numbers: the uncached run's report format folded the
+200 summary-intro checks into the same `n_checked` as the per-medication checks (1,453 = 1,253 +
+200), while the current format reports them separately (`summary_intro.n_checked` is 200 in both
+runs, unchanged). Read per-medication only, the two runs differ by **1** (1,253 vs. 1,254), not
+by ~200. `n_rejected` and the model/template split still shifted by a small amount (+5 and 4/-4
+respectively), which the invariant says should not happen: a hit is supposed to replay the exact
+stats delta a fresh check on the same key produced, so the total across hits + misses should
+equal the uncached total.
+
+**The +1 in per-medication `n_checked`.** The uncached run's console log recorded a single
+local-model-unreachable fallback during per-medication generation. A generation that raises
+before reaching the gate (model unreachable, or a timeout) is not counted in `n_checked` or
+`n_rejected` -- same principle as the cache's own unreachable-is-never-cached rule above -- so
+that one event is sufficient to account for the uncached run landing at 1,253 instead of 1,254.
+The cached run's `faithfulness.generator_unavailable` and `summary_intro.generator_unavailable`
+are both 0, i.e. every attempt in the cached run reached the model (fresh, on a miss) or the
+cache (on a hit) and was checked. One fewer unreachable fallback is enough to explain the full
++1 difference, with nothing left over to attribute to the cache or the gate.
+
+**Diagnostic, round 1 -- same-pair repeats, consecutive order.** Hypothesis going in: generation
+at temperature 0 is not actually deterministic on this Ollama backend (e.g. prompt/KV-cache
+reuse across repeated identical calls), so regenerating the same (drug, passage) pair many times
+could occasionally produce a different sentence, and sometimes a different gate verdict, than
+the first generation of that pair -- which would help explain the remaining `n_rejected`/path
+drift. Tested directly against `explanations.describe` with `cache=None` (`--no-cache` semantics,
+bypassing `description_cache` entirely) for 10 (drug, citation_id) pairs drawn from
+`documents_train.jsonl`'s model-eligible medications, called 5 times each, back-to-back (AAAAA
+BBBBB CCCCC ...). Recorded only a 12-hex-character sha256 prefix of the shown text and the
+path/abstain label per call -- never the generated or passage text itself, in the script or in
+this write-up. Full counts: `reports/explain_eval/determinism_diagnostic.json`.
+
+Result: 10/10 pairs produced the identical output hash and the identical path/gate decision on
+all 5 consecutive calls. No variation observed at this sample size. But five identical prompts
+in a row is not how the uncached `explain_eval` run actually calls the model -- there, calls for
+different drugs and passages are interleaved in document order -- and Ollama can reuse state
+across an immediately-repeated identical prompt in a way it would not across an interleaved
+sequence. A clean result under consecutive repeats therefore does not rule out order-dependent
+drift under interleaving.
+
+**Diagnostic, round 2 -- same 10 pairs, interleaved order.** Re-ran the identical selection logic
+against the same `documents_train.jsonl` (same retrieval, so the same 10 pairs), still with
+`cache=None` and hash/path-only recording, but round-robin across all 10 pairs for 5 rounds (A,
+B, C, ..., J, A, B, C, ..., J, ...) instead of grouping repeats by pair. Full counts:
+`reports/explain_eval/determinism_diagnostic_interleaved.json`.
+
+Result: 9/10 pairs were still identical across all 5 interleaved calls. One pair produced 2
+distinct output hashes across the 5 calls (a 4:1 split), though the gate decision was identical
+(`model` path, not rejected) on all 5 -- so this one case did not flip a pass/reject verdict or a
+model/template outcome. This is consistent with interleaved call order introducing a small
+amount of text-level non-determinism that consecutive repeats do not surface, but at this sample
+size it is one instance, not a reproduced or quantified effect, and it did not by itself move a
+gate decision.
+
+**What this leaves open.** The +1 in per-medication `n_checked` is explained (one
+model-unreachable fallback in the uncached run, none in the cached run). The remaining drift in
+`n_rejected` and the model/template split is small relative to the total -- about 5 out of 1,254
+per-medication checks -- and the interleaved diagnostic shows a plausible mechanism (order-
+dependent generation variance) without fully reproducing or quantifying it at n=10. Per the
+no-tuning convention this section and `explain_eval` itself both state: this stays a small open
+item, reported and not acted on -- no gate, prompt, or cache logic changed as a result of either
+diagnostic.
 
 ### Generation model decision: qwen2.5:7b-instruct-q4_K_M, not qwen3:4b
 
