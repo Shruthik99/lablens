@@ -30,6 +30,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
@@ -173,6 +174,81 @@ def _tokenize_terms(terms: tuple[str, ...]) -> list[str]:
 def index_tokens(title: str, text: str) -> list[str]:
     """The token stream one passage contributes, title counted TITLE_BOOST times."""
     return _word_tokens(title) * TITLE_BOOST + _word_tokens(text)
+
+
+# Same sentence-boundary rule as reference_corpus.py/sectioning.py/extract_rules.py: each
+# defines its own copy rather than a shared import, and this one follows that convention
+# rather than adding a new cross-module dependency for one regex. Punctuation then
+# whitespace, so a decimal ("0.5 mg") is never a false split.
+_SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def select_excerpt(text: str, query: Query, max_words: int) -> str:
+    """The most relevant ~`max_words`-word window of `text` for `query`.
+
+    Scores each sentence by how many of its tokens match a query term -- the same
+    term-overlap signal BM25 ranks whole passages by, applied *within* one already-retrieved
+    passage rather than across the corpus (picking a window inside one document has no
+    corpus-wide document frequencies to weight by, so this is overlap counting, not the full
+    BM25 formula with IDF). The highest-scoring sentence anchors the window; adjacent
+    sentences are added, forward first, while they still fit the budget.
+
+    This exists because a long reference passage sent whole to the model (1) takes longer to
+    read than its relevance to one drug's one- or two-sentence description warrants, and (2)
+    gives an unrelated detail elsewhere in the passage more chance to leak into the rewritten
+    sentence -- and a passage's most relevant sentence is not reliably its first one, which is
+    why this is not simply "the first `max_words` words".
+
+    Returns `text` unchanged when it is already within budget.
+    """
+    words = text.split()
+    if len(words) <= max_words:
+        return text
+
+    sentences = [s for s in _SENTENCE_BREAK_RE.split(text.strip()) if s.strip()]
+    if not sentences:
+        return " ".join(words[:max_words])
+
+    match_tokens = set(_tokenize_terms(query.terms))
+    sentence_tokens = [_word_tokens(s) for s in sentences]
+    scores = [sum(1 for t in tokens if t in match_tokens) for tokens in sentence_tokens]
+    # Tie-break on the earliest sentence, so a query with no matching terms at all (score 0
+    # everywhere) degrades to "start from the beginning" rather than an arbitrary tie.
+    anchor = max(range(len(sentences)), key=lambda i: (scores[i], -i))
+
+    lo = hi = anchor
+    word_count = len(sentence_tokens[anchor])
+    while word_count < max_words:
+        forward = hi + 1 if hi + 1 < len(sentences) else None
+        backward = lo - 1 if lo > 0 else None
+        extended = False
+        # Forward first: the sentence right after the best match usually elaborates the same
+        # point. Only fall back to backward if forward doesn't fit (or doesn't exist) --
+        # trying both directions here, rather than stopping at the first that overflows,
+        # is what lets a tight budget still pick up a cheaper neighbour on the other side.
+        for direction, index in (("forward", forward), ("backward", backward)):
+            if index is None:
+                continue
+            length = len(sentence_tokens[index])
+            if word_count + length > max_words:
+                continue
+            if direction == "forward":
+                hi = index
+            else:
+                lo = index
+            word_count += length
+            extended = True
+            break
+        if not extended:
+            break
+
+    excerpt = " ".join(sentences[lo : hi + 1])
+    excerpt_words = excerpt.split()
+    if len(excerpt_words) > max_words:
+        # The anchor sentence alone exceeded the budget; hard-truncate rather than drop it,
+        # since it is still the most relevant part of the passage.
+        excerpt = " ".join(excerpt_words[:max_words])
+    return excerpt
 
 
 def build_index(passages: list[Passage]) -> dict:

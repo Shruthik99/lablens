@@ -670,11 +670,23 @@ ambiguous names most likely to be wrong.
 
 | Value | Setting |
 |---|---|
-| Faithfulness gate | 100%; any ungrounded number or drug name rejects the text |
+| Faithfulness gate | 100%; any ungrounded number, any ungrounded drug name, or any drug name other than the one being described (`off_subject_drug`), rejects the text |
 | Fallback on rejection | Template fact if available, else abstain with a MedlinePlus link |
 | Readability | Flesch–Kincaid grade 8, **reported, never enforced**, applied to the **drug-name-masked** score; the raw grade is reported alongside |
 | Retrieval relevance | Passage must name the drug; no score threshold. BM25 `k1=1.2`, `b=0.75`, `k=3`, relative score floor 0.5 |
-| Generation latency | 5 s average per explanation, CPU, reported PASS/FAIL |
+| Generation model | `qwen2.5:7b-instruct-q4_K_M` (`params.yaml` → `explain.generation_model`) — see below |
+| Passage sent to the model | Capped at ~150 words (`explanations.MAX_PASSAGE_WORDS_TO_MODEL`), the most relevant window by query-term overlap, not the first 150 words (`retrieval.select_excerpt`) |
+| Generation length | Capped at `extract_llm.DEFAULT_NUM_PREDICT` (120) tokens at the Ollama API level, independent of the prompt's own "at most two sentences" instruction |
+| Generation timeout | `extract_llm.GENERATION_TIMEOUT_SECONDS` (90 s); a call exceeding it is treated as unavailable, not retried (`GenerationTimeoutError`, timeout-as-abstention) |
+| Generation latency | 5 s average per explanation, CPU, reported PASS/FAIL — **unchanged by the model decision below** |
+
+`off_subject_drug` is not a late addition made to explain a result: it was committed in
+e05df1a (2026-12-16, "feat: grounded explanations, discharge summary, BM25 reference
+retrieval and faithfulness gate (#49)") — the same commit that wrote this table — five days
+before the first `explain_eval` run (2026-12-21). It fires independently of groundedness: a
+drug name can be literally present in the cited passage and still be rejected here, if it is
+not the drug this description is about (the prompt's "name only the medicine you are asked
+about" rule, `faithfulness.check`'s `subject_names` branch).
 
 Readability is masked because drug names are long, polysyllabic and cannot be reworded
 without breaking grounding: an unmasked grade largely measures the drug's name. It is reported
@@ -683,9 +695,163 @@ rather than enforced because readable output and accurate output are different a
 
 `explain_eval.py` runs on **synthetic TRAIN_FAMILIES documents** plus an ADE dev
 retrieval-coverage count, and reports: coverage, abstention rate by reason, the per-path split,
-faithfulness pass rate and causes, readability (raw and masked), group-assignment accuracy, and
-CPU latency. It reports and exits — no prompt, threshold or budget is adjusted from what it
-shows.
+faithfulness pass rate and causes, readability (raw and masked), group-assignment accuracy, CPU
+latency, and the **generated-token count per local-model call** (`eval_count` from Ollama's
+response, avg/median/p95 — `extract_llm.GenerationStats`). It reports and exits — no prompt,
+threshold or budget is adjusted from what it shows.
+
+### First evaluation run: result (2026-12-21)
+
+200 synthetic train_dev documents, `qwen2.5:7b-instruct-q4_K_M`, reference index
+`cf0d66d...d26e` (`reports/explain_eval/explain_eval_report.json`). Reported as measured; **no
+gate, prompt or threshold was changed in response to these numbers.**
+
+**Coverage.** Synthetic train_dev: 146/147 distinct drugs have an eligible passage (0.993).
+ADE dev: 298/486 (0.613) — ADE's drug-name distribution is more realistic and less lexicon-
+cooperative than the synthetic set, so this is the more honest coverage estimate; the binding
+constraint this section's own framing names first.
+
+**Abstention: 12/1449 (0.008), all `no_passage`.** This looks low next to a 236-generation
+faithfulness rejection count below only because most rejections are not abstentions — see
+next.
+
+**Faithfulness gate: checked 1,253, rejected 236, pass rate 0.812** (per-medication
+descriptions only — the original JSON's `n_checked`/`n_rejected`, 1,453/236, also folds in the
+200 summary-intro checks; all 200 of those passed, since `summary_intro.rate` is 1.0, so the
+per-medication-only figures above are those totals minus 200/0). **Every one of the 236
+rejections was `off_subject_drug`** (294 instances, i.e. some rejected texts named more than
+one other medicine) — `ungrounded_numbers`, `ungrounded_drugs`, `missing_citations` and
+`empty_generations` were all 0. The model was not inventing doses or drug names; it was
+naming a second medicine the passage also discusses (several MedQuAD/MeSH answers describe a
+combination or a drug class), despite the prompt's "name only the medicine you are asked
+about" instruction.
+
+**What happened to the 236 rejected texts, precisely — the report's original accounting did
+not say this, and that gap is now fixed in `explain_eval.py`:** `explanations.describe`
+falls back to the template path when one exists for that drug, and only abstains
+(`abstain_reason="failed_check"`) when it does not. `abstentions_by_reason` carries no
+`"failed_check"` key in this run, which means **all 236 rejected texts had a template
+fallback and were shown anyway** — folded into `descriptions_by_path.template` (420) rather
+than reported anywhere under faithfulness. Of that 420: 236 are rejected generations shown via
+fallback, and the remaining 184 are genuine template-path descriptions where no model was
+ever attempted (an RxClass-only retrieval). The original report had no field distinguishing
+these two; `explain_eval.py` now reports `n_rejected_shown_via_template_fallback` (236) and
+`n_rejected_and_abstained` (0) directly, and `summary_intro` carries its own `n_checked`/
+`n_rejected`/`generator_unavailable`, kept in a separate `FaithfulnessStats` instance instead
+of merged into the per-medication one.
+
+**The "model unreachable" fallback (`generator_unavailable`) was not recoverable from this
+run.** `FaithfulnessStats.generator_unavailable` is incremented by both `explanations.describe`
+and `summary.generate_intro`, but `evaluate_documents`'s returned dict never read that field —
+it was tracked and silently dropped before the JSON was written. For the summary-intro half
+specifically this run's number is still knowable (`generator_unavailable=0`, since
+`summary_intro.rate` is 1.0 — no intro attempt could have hit that branch and still counted as
+shown), but the per-medication half is not: it is a separate counter from `n_checked`/
+`n_rejected` and nothing in the saved JSON pins it down. `explain_eval.py` now reports
+`faithfulness.generator_unavailable` directly, so a future run will not have this gap; this
+run's own per-medication count is unknown rather than assumed to be zero or one.
+
+**Readability (reported, not enforced): median masked grade 8.01** (target 8.0; raw median
+10.72 — the gap is almost entirely the drug's own name), **49.7%** of shown descriptions at or
+below the target.
+
+**Group-assignment accuracy: 0.607** (n=611) — the same number §6 already reports for action
+accuracy on synthetic train_dev, since the reader-facing grouping is a direct function of
+`Medication.action` (§10b's own known-limitations list predicted this).
+
+**Latency: OVER BUDGET.** 10.585 s average per explanation (budget 5 s), 7.967 s median,
+15.763 s p95; 82.862 s average per document, 147.203 s p95. Measured on CPU with
+`qwen2.5:7b-instruct-q4_K_M`, consistent with this section's own generation-model numbers
+above (~4.8 s measured for one isolated call; a full document multiplies that by its
+medication count plus one intro call, with no parallelism in `evaluate_documents`'s loop).
+29.28 generated tokens/call average (42,538 total over 1,453 calls), close to the ~31-token
+isolated measurement — no sign of the suppressed-reasoning regression §10b's "three guards"
+section is watching for.
+
+**Manual audit (`make explain-audit` / `explain-audit-summarize`): 30/30 sentences marked,
+25 yes, 3 unsure, 2 no — rate 0.833.** This is the question the automated gate cannot answer
+(does the sentence say only what the cited passage says, not just do its numbers and drug
+names check out) — see "Known limitation: the gate checks tokens, not meaning" below. Reviewed
+by the author with AI-assisted suggestions: two AI reviewers disagreed on 2 of the 30, and the
+author adjudicated both. Counts and failure *kinds* only, never the generated text or passage
+(`audit-summarize` never prints either, per this module's own privacy contract above):
+
+- **Added a fact not in the passage** — a symptom, in one case; a location, in another.
+- **Borderline inference, not an outright addition** — an implied use, an added causal link,
+  and a shifted claim, one case each.
+- **None of the 5 marked `no`/`unsure` involved a number, a dose, or the wrong drug** — the
+  token-level gate's own two checked categories were not where this sample's meaning-level
+  misses came from.
+
+**Conclusion: the token-level gate (100% on numbers and drug names, by construction) and this
+meaning-level audit (0.833) measure different things, and neither substitutes for the other.**
+A sentence can clear every token check and still add a fact or shift a claim the passage never
+made — exactly §10b's own documented limitation, now with a first measurement behind it rather
+than only an argument. An automated entailment check remains future work, not built here, and
+would need its own pre-registered test the way every other gate on this project does. This
+audit is report-only: no prompt, gate rule, or threshold changed as a result.
+
+### Generation model decision: qwen2.5:7b-instruct-q4_K_M, not qwen3:4b
+
+Recorded 2026-12-19, **before any `explain_eval` run** — a model/availability choice, not a
+response to measured quality or faithfulness numbers, which is why it does not touch the
+latency budget or any other pre-registered value above.
+
+**Why qwen3:4b was dropped.** Both `chat_json` call sites (`explanations.describe`,
+`summary.generate_intro`) sent `"think": false` in every request, and a unit test pinned that
+the payload carried it. Whether the local Ollama server actually honoured it was a separate,
+live question the payload alone couldn't answer, and a manual check against Ollama 0.33.3 +
+`qwen3:4b` found it is **not** reliably honoured: with the JSON `format` schema both call sites
+use, a request sent `think: False` hung past 400 s with no response at all — worse than leaving
+`think` unset entirely (~86 s, reasoning correctly separated into its own field) or `think:
+False` without a schema (~82 s, but the reasoning then showed up inline in the answer instead of
+being suppressed). The model's own `/no_think` directive was tried too and was equally ignored.
+Measured steady state: **~430 generated tokens and ~50 s per sentence**, almost all of it
+reasoning the request explicitly asked the model not to do.
+
+**The replacement.** `qwen2.5:7b-instruct-q4_K_M` does not reason at all — there is no
+`<think>` behaviour to suppress. Measured: **31 generated tokens, 4.8 s generation time,
+~23 tokens/s reading the prompt**, plus a one-time **~27 s model load** the first request to
+touch it pays (not per call — Ollama keeps a loaded model resident; `extract_llm.warm_up` pays
+this cost once, before `explain_eval`'s timed loop starts, so it lands on no single
+explanation's measured latency or timeout budget). `chat_json`'s own default model, and
+`explanations.describe`/`explain`/`summary.generate_intro`/`summarize`'s own defaults, all
+follow this value via `extract_llm.DEFAULT_GENERATION_MODEL` — the one place it is typed.
+`params.yaml`'s `explain.generation_model` records the same decision for the CLI
+(`explain_eval.resolve_generation_model`, read the same way
+`reference_corpus.resolve_medquad_revision` already reads `hf_revisions.medquad`); the library
+modules themselves never read `params.yaml`, for the same pyyaml-on-the-serving-path reason
+`retrieval.py`'s own knobs are module constants.
+
+**Three guards against the same failure mode recurring with any model.** None of these assume
+qwen2.5 is perfectly well-behaved; together they bound how badly a misbehaving model can fail:
+
+1. **The passage sent to the model is capped at ~150 words**
+   (`explanations.MAX_PASSAGE_WORDS_TO_MODEL`), not the first 150 words but the most
+   query-relevant window (`retrieval.select_excerpt`, scored by term overlap with the drug's
+   own names — the same signal BM25 ranks whole passages by, applied within one already-
+   retrieved passage). A shorter prompt reads faster and gives a long, mostly-irrelevant
+   passage less chance to leak an unrelated detail into the rewritten sentence.
+2. **Generation is capped at `extract_llm.DEFAULT_NUM_PREDICT` (120) tokens** at the Ollama API
+   level, independent of whatever the system prompt asks for. ~4× the 31 tokens measured for a
+   real description — a backstop, not a tight budget.
+3. **A call that still does not finish within `extract_llm.GENERATION_TIMEOUT_SECONDS` (90 s)
+   is treated as unavailable, not waited out.** `GenerationTimeoutError` subclasses
+   `OllamaNotRunningError`, so it is caught by the same "generator unavailable" fallback/
+   abstention branch already in `describe`/`generate_intro` — timeout-as-abstention, with no
+   new except clause needed at either call site. 90 s is generous against the ~20 s a typical
+   call now measures (prompt read + generation, including an unwarmed load) but far short of
+   the 400 s+ qwen3 hang, so a reasoning model misconfigured back into this path would abstain
+   well before it could stall a whole run.
+
+The per-call generated-token count stays in the `explain_eval` report regardless
+(`extract_llm.GenerationStats`, §10b above): it is the number that would make a reasoning
+regression visible again, model choice notwithstanding.
+
+**Not re-opened by this decision:** whether qwen3:4b's `think: False` handling improves in a
+later Ollama release, and whether a different model would score better on faithfulness or
+readability, are both questions for a future, separately pre-registered comparison — not
+something this availability fix answers.
 
 ### Known limitation: the gate checks tokens, not meaning
 

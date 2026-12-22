@@ -92,6 +92,16 @@ returns verbatim `AllergyMention` spans from `Section.ALLERGIES` chunks, a diffe
 allergy can never become a medication; that invariant has to survive the summary, and a
 separate type is what enforces it.
 
+**Generation model: qwen2.5:7b-instruct-q4_K_M, not qwen3:4b.** *Options:* keep qwen3:4b and
+work around its reasoning, or switch to a model that does not reason. *Choice:* switched, before
+any `explain_eval` run — recorded as an availability decision, not a result of measured quality.
+*Reason:* `think: False` measurably does not suppress qwen3:4b's reasoning under the installed
+Ollama version (a request hung past 400 s with the JSON schema both generation call sites use);
+qwen2.5:7b-instruct-q4_K_M has no reasoning behaviour to suppress and measures 31 tokens/4.8 s
+per call against qwen3's ~430 tokens/~50 s. Full write-up, measurements and the three guards
+added alongside it (passage word cap, `num_predict` cap, generation timeout):
+[docs/architecture.md](../architecture.md), section 10b, "Generation model decision".
+
 ## Data pipeline
 
 **Deduplication normalizes but never strips punctuation.** *Options:* dedupe the note pool by

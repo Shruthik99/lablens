@@ -19,6 +19,32 @@ hf_revisions:
 # depend on pyyaml, which is not a core dependency. Keeping a second copy here would create
 # two sources of truth that can drift. The reference_corpus DVC stage lists both source files
 # in `deps`, so editing one of those constants still invalidates the stage.
+
+# Generation model for plain-language explanations and the discharge summary intro
+# (lablens.explanations, lablens.summary), read by the explain_eval CLI only
+# (lablens.explain_eval.resolve_generation_model, the same pattern
+# lablens.reference_corpus.resolve_medquad_revision already uses for hf_revisions.medquad) --
+# never by explanations.py/summary.py themselves, which are a future serving path and so, like
+# lablens.retrieval above, must not depend on pyyaml.
+#
+# Decision recorded 2026-12-19, before any eval results (docs/architecture.md section 10b).
+# qwen3:4b always reasons under the installed Ollama version: `think: False` and the model's
+# own `/no_think` directive are both ignored, measured at ~430 generated tokens and ~50s per
+# sentence. qwen2.5:7b-instruct-q4_K_M does not reason -- measured at 31 tokens / 4.8s
+# generation, ~23 tokens/s reading the prompt, plus a one-time ~27s model load the first call
+# pays (lablens.extract_llm.warm_up pays this once, before the timed run). The reference
+# passage sent to it is capped at ~150 words (lablens.explanations.MAX_PASSAGE_WORDS_TO_MODEL,
+# the most relevant window by query-term overlap, not just the first 150 words) and generation
+# is capped at lablens.extract_llm.DEFAULT_NUM_PREDICT tokens, so a run that somehow still
+# reasons cannot repeat the ~400s+ hang measured for qwen3:4b (section 10b again) -- it times
+# out instead (lablens.extract_llm.GENERATION_TIMEOUT_SECONDS) and that medication abstains.
+#
+# The pre-registered 5s/explanation budget (lablens.explain_eval.
+# LATENCY_BUDGET_SECONDS_PER_EXPLANATION) is unchanged by this choice and is expected to still
+# report FAIL on a real run: this is a quality/availability decision, not a budget change.
+explain:
+  generation_model: qwen2.5:7b-instruct-q4_K_M
+
 glaucoma:
   repo: jche253/Glaucoma_Med_Dataset
   revision: 15e67ea86ed0678425ec0948032f3fe9f77f30db

@@ -114,8 +114,9 @@ def generate_intro(
     groups: dict[Status, list[MedicationExplanation]],
     n_allergies: int,
     *,
-    model: str = "qwen3:4b",
+    model: str = extract_llm.DEFAULT_GENERATION_MODEL,
     stats: faithfulness.FaithfulnessStats | None = None,
+    generation_stats: extract_llm.GenerationStats | None = None,
 ) -> str | None:
     """One orientation sentence, or None.
 
@@ -123,12 +124,24 @@ def generate_intro(
     only restate numbers it was given. A count like "7 medicines" appears nowhere in the
     document text, so grounding it against the document would reject every correct intro;
     grounding it against the facts we passed in is both correct and strictly narrower.
+
+    A timeout (`extract_llm.GenerationTimeoutError`) is caught by the same branch as an
+    unreachable server: both are a subclass of `OllamaNotRunningError`, so a stuck call
+    degrades to "no intro" the same way a missing one does, rather than raising.
+
+    `generation_stats`, when given, records this call's generated-token count. Counts only --
+    see `extract_llm.GenerationStats`.
     """
     facts = _counts(groups, n_allergies)
     fact_text = "\n".join(facts)
     try:
         parsed = extract_llm.chat_json(
-            _SYSTEM_PROMPT, f"Counts:\n{fact_text}", _RESPONSE_SCHEMA, model=model
+            _SYSTEM_PROMPT,
+            f"Counts:\n{fact_text}",
+            _RESPONSE_SCHEMA,
+            model=model,
+            stats=generation_stats,
+            num_predict=extract_llm.DEFAULT_NUM_PREDICT,
         )
     except extract_llm.OllamaNotRunningError:
         logger.warning("local model unreachable; summary will have no intro")
@@ -148,13 +161,23 @@ def summarize(
     medications: list[Medication],
     retriever: Retriever,
     *,
-    model: str = "qwen3:4b",
+    model: str = extract_llm.DEFAULT_GENERATION_MODEL,
     with_intro: bool = True,
     stats: faithfulness.FaithfulnessStats | None = None,
+    generation_stats: extract_llm.GenerationStats | None = None,
 ) -> DischargeSummary:
     """Build the reader-facing summary from a document and its extracted medications."""
-    explanations = [explain(med, retriever, model=model, stats=stats) for med in medications]
+    explanations = [
+        explain(med, retriever, model=model, stats=stats, generation_stats=generation_stats)
+        for med in medications
+    ]
     groups = group_by_status(explanations)
     allergies = collect_allergies(text)
-    intro = generate_intro(groups, len(allergies), model=model, stats=stats) if with_intro else None
+    intro = (
+        generate_intro(
+            groups, len(allergies), model=model, stats=stats, generation_stats=generation_stats
+        )
+        if with_intro
+        else None
+    )
     return DischargeSummary(groups=groups, allergies=allergies, intro=intro)
