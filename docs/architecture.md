@@ -768,6 +768,29 @@ medication count plus one intro call, with no parallelism in `evaluate_documents
 isolated measurement — no sign of the suppressed-reasoning regression §10b's "three guards"
 section is watching for.
 
+**Manual audit (`make explain-audit` / `explain-audit-summarize`): 30/30 sentences marked,
+25 yes, 3 unsure, 2 no — rate 0.833.** This is the question the automated gate cannot answer
+(does the sentence say only what the cited passage says, not just do its numbers and drug
+names check out) — see "Known limitation: the gate checks tokens, not meaning" below. Reviewed
+by the author with AI-assisted suggestions: two AI reviewers disagreed on 2 of the 30, and the
+author adjudicated both. Counts and failure *kinds* only, never the generated text or passage
+(`audit-summarize` never prints either, per this module's own privacy contract above):
+
+- **Added a fact not in the passage** — a symptom, in one case; a location, in another.
+- **Borderline inference, not an outright addition** — an implied use, an added causal link,
+  and a shifted claim, one case each.
+- **None of the 5 marked `no`/`unsure` involved a number, a dose, or the wrong drug** — the
+  token-level gate's own two checked categories were not where this sample's meaning-level
+  misses came from.
+
+**Conclusion: the token-level gate (100% on numbers and drug names, by construction) and this
+meaning-level audit (0.833) measure different things, and neither substitutes for the other.**
+A sentence can clear every token check and still add a fact or shift a claim the passage never
+made — exactly §10b's own documented limitation, now with a first measurement behind it rather
+than only an argument. An automated entailment check remains future work, not built here, and
+would need its own pre-registered test the way every other gate on this project does. This
+audit is report-only: no prompt, gate rule, or threshold changed as a result.
+
 ### Generation model decision: qwen2.5:7b-instruct-q4_K_M, not qwen3:4b
 
 Recorded 2026-12-19, **before any `explain_eval` run** — a model/availability choice, not a
