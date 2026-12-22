@@ -544,8 +544,15 @@ A third is proposed: a **content-addressed chunk cache**, keyed by
 repeatedly within a document and across re-uploads. It stores derived records, not documents, and
 is in-memory and process-local by default. **Not built.**
 
-What is deliberately **not** cached: explanations and answers, which depend on surrounding context
-and are cheap to regenerate relative to the risk of serving a stale one.
+**A fourth is built: the description cache** (`lablens.description_cache`, section 10b below).
+This reverses an earlier call on this page -- explanations were deliberately left uncached on the
+reasoning that they were "cheap to regenerate relative to the risk of serving a stale one." The
+first `explain_eval` run measured that assumption directly and found the opposite: generation is
+the dominant cost (10.585s average per explanation, over the 5s budget) and a drug's general
+description does not depend on which patient's document it came from, so caching it carries none
+of the staleness risk the original reasoning was guarding against. What changed is the
+measurement, not the principle -- a patient fact is still never cached; see section 10b for the
+boundary.
 
 ## 10. Cost and latency
 
@@ -790,6 +797,35 @@ made — exactly §10b's own documented limitation, now with a first measurement
 than only an argument. An automated entailment check remains future work, not built here, and
 would need its own pre-registered test the way every other gate on this project does. This
 audit is report-only: no prompt, gate rule, or threshold changed as a result.
+
+### Description cache (pre-registered before the comparison run)
+
+The first run above measured generation as the dominant, over-budget cost (10.585s average per
+explanation). A drug's general description depends only on the drug's own name, the cited
+reference passage, the model, and the prompt -- never on anything patient-specific -- so the same
+description is safe to reuse across patients and documents. `lablens.description_cache` adds a
+local disk cache for exactly that half; `render_facts` (the patient-specific half) is untouched
+and stays uncached, since it makes no model call to begin with.
+
+**Key:** `prompt_version | model | num_predict | normalize(drug) | citation_id |
+sha256(passage_text)` (`description_cache.cache_key`). Every generation-affecting knob is folded
+into the key itself -- the same convention the chunk cache above proposes
+(`sha256(chunk_text + model_version)`) -- rather than a separate schema version, so a model,
+prompt, or reference-corpus change invalidates stale entries by construction.
+
+**Value:** the generated text, the faithfulness gate's `passed`/`reasons`, and the exact
+`FaithfulnessStats` deltas a fresh check produced. A **rejected** generation is cached -- it is a
+real, reproducible model output, not a failure, so regenerating it on every repeat run wastes
+latency for no new information. A **`generator_unavailable`** failure (the local model unreachable
+or timed out) is never cached, the same principle as `fetching.FETCH_FAILED`: a transient failure
+must not be frozen in as though it were a fact about the drug.
+
+**Pre-registered invariant:** a cache hit must reproduce the exact same text, gate decision, and
+`FaithfulnessStats` deltas an uncached call over the same inputs would have produced. Caching
+changes latency and model-call count; it must never change a description or a gate decision.
+`explain_eval` reports cache hits/misses/writes alongside latency and `generation_tokens.n_calls`,
+for a before/after comparison against this section's own 1,453-calls / 10.585s-avg baseline --
+report only, no threshold or prompt changed as a result of that comparison.
 
 ### Generation model decision: qwen2.5:7b-instruct-q4_K_M, not qwen3:4b
 

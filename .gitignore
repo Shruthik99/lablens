@@ -4,6 +4,10 @@ data/
 # named explicitly because it is scratch, not data, and must never be committed or treated
 # as a DVC output (see .dvcignore and dvc.yaml's reference_corpus stage).
 data/reference_cache/
+# Cache of generated general descriptions (lablens.description_cache), keyed by drug + citation
+# + passage content + model + prompt version -- never anything patient-specific. Scratch, not
+# data; regenerable from a fresh explain_eval run at any time.
+data/description_cache/
 
 # Airflow runtime logs (bind-mounted from airflow/docker-compose.yml)
 airflow/logs/
