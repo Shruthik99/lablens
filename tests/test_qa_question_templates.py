@@ -16,6 +16,7 @@ from lablens.qa_question_templates import (
     registry,
     templates_for,
 )
+from lablens.qa_router import ROUTE_TRIGGERS
 from lablens.schema import Medication
 from lablens.synthetic_templates import ALLERGY_POOL
 
@@ -234,3 +235,24 @@ def test_the_registry_carries_every_template_and_every_paraphrase():
 
 def test_the_registry_is_stable_across_calls():
     assert registry() == registry()
+
+
+# --- Independence from the router's trigger vocabulary ----------------------------------
+# Deferred from PR 0 (where the router did not yet exist) and added here, in PR 1, alongside
+# qa_router.py itself -- see the module docstring's provenance note.
+
+
+def test_the_templates_vocabulary_is_not_copied_from_the_routers_trigger_vocabulary():
+    for route, vocabulary in VOCABULARY_BY_ROUTE.items():
+        assert set(vocabulary) != set(ROUTE_TRIGGERS[route]), route
+
+
+def test_no_oblique_paraphrase_carries_any_of_the_routers_own_trigger_vocabulary():
+    for template, paraphrase in _all_paraphrases():
+        if not paraphrase.oblique:
+            continue
+        for phrase in ROUTE_TRIGGERS[template.expected_route]:
+            assert not _contains_phrase(paraphrase.text, phrase), (
+                template.template_id,
+                phrase,
+            )

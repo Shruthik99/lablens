@@ -1,5 +1,6 @@
 from lablens import extract_llm, reference_corpus, retrieval, summary
 from lablens.faithfulness import FaithfulnessStats
+from lablens.fetching import JsonCache
 from lablens.schema import Action, Medication, Status
 from lablens.synthetic_data import generate_split
 
@@ -188,3 +189,58 @@ def test_a_passage_backed_description_is_attached_when_the_corpus_covers_the_dru
     description = result.groups[Status.NEW][0].general
     assert description.path == "template"
     assert description.citation.attribution == "NLM attribution"
+
+
+def test_summarize_passes_a_cache_through_to_every_medications_description(monkeypatch, tmp_path):
+    """summarize could not be run with a cache at all before this parameter existed --
+    explain_eval called explanations.explain itself to get caching. Omitting `cache` must
+    still behave exactly as before (test_a_passage_backed_description_... above covers
+    that); this test is the new behavior cache= actually enables."""
+    calls = []
+
+    def stub(*args, **kwargs):
+        calls.append(1)
+        return {"description": "Metoprolol is a heart medicine."}
+
+    monkeypatch.setattr(extract_llm, "chat_json", stub)
+    passage = retrieval._passage_from_record(
+        reference_corpus._passage_record(
+            "mq:1#0",
+            "medquad",
+            "What is metoprolol?",
+            "Metoprolol is a beta blocker used for high blood pressure.",
+            "https://example.test",
+            "CC BY 4.0",
+            "attr",
+            ("metoprolol",),
+        )
+    )
+    cache = JsonCache(tmp_path)
+
+    result_one = summary.summarize(
+        "",
+        [_med("metoprolol", action=Action.START)],
+        _retriever([passage]),
+        with_intro=False,
+        cache=cache,
+    )
+    result_two = summary.summarize(
+        "",
+        [_med("metoprolol", action=Action.START)],
+        _retriever([passage]),
+        with_intro=False,
+        cache=cache,
+    )
+
+    assert result_one.groups[Status.NEW][0].general.text == "Metoprolol is a heart medicine."
+    assert result_two.groups[Status.NEW][0].general.text == "Metoprolol is a heart medicine."
+    assert len(calls) == 1
+
+
+def test_summarize_with_no_cache_behaves_exactly_as_before(monkeypatch):
+    monkeypatch.setattr(extract_llm, "chat_json", _no_ollama)
+    result = summary.summarize(
+        "", [_med("metoprolol", action=Action.START)], _retriever(), with_intro=False
+    )
+    assert result.groups[Status.NEW][0].general.abstained
+    assert result.groups[Status.NEW][0].general.abstain_reason == "no_passage"

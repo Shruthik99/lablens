@@ -31,7 +31,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 
-from lablens import description_cache, extract_llm, faithfulness, retrieval
+from lablens import description_cache, extract_llm, faithfulness, retrieval, rxnorm_brands
 from lablens.fetching import JsonCache
 from lablens.retrieval import RetrievalResult, Retriever
 from lablens.schema import (
@@ -214,7 +214,7 @@ def _described(
 
 
 def _allowed_source(
-    med: Medication, result: RetrievalResult, query_names: frozenset[str]
+    result: RetrievalResult, query_names: frozenset[str]
 ) -> faithfulness.AllowedSource:
     """What this description may say: the cited passage, and this drug's own names.
 
@@ -228,6 +228,51 @@ def _allowed_source(
         subject_names=query_names,
         passage_ids=frozenset({result.passage.id}),
     )
+
+
+def _query_for_name(
+    drug: str, expanded_ingredient: str | None, rxcui: str | None
+) -> retrieval.Query:
+    """A retrieval query built from a bare drug name, for `describe_drug`.
+
+    Duplicates `retrieval.build_query`'s four-source shape in miniature: that function
+    takes a `Medication`, and a bare drug name asked about in a question is not one. The
+    duplication is deliberate, not an oversight -- `retrieval.py` is a declared DVC
+    dependency of the `reference_corpus` pipeline stage, so this module must not be the
+    reason it is edited. If it is ever touched for an unrelated reason, the right move then
+    is to add `retrieval.build_query_for_name(...)` and have both this function and
+    `build_query` call it.
+    """
+    terms: list[str] = []
+    subjects: list[str] = []
+
+    def add(value: str | None) -> None:
+        if not value:
+            return
+        cleaned = value.strip().lower()
+        if cleaned not in terms:
+            terms.append(cleaned)
+        if cleaned not in subjects:
+            subjects.append(cleaned)
+
+    add(drug)
+    add(expanded_ingredient)
+    for generic in rxnorm_brands.generics_for(drug):
+        add(generic)
+
+    return retrieval.Query(terms=tuple(terms), subject_terms=tuple(subjects), subject_rxcui=rxcui)
+
+
+def _search_by_query(
+    query: retrieval.Query, retriever: Retriever, *, k: int = retrieval.DEFAULT_K
+) -> list[RetrievalResult]:
+    """`retrieval.search`'s own body, taking a `Query` directly rather than a `Medication` --
+    the counterpart `_query_for_name` needs, for the same reason."""
+    results = retriever.retrieve(query, k=k)
+    if not results:
+        return []
+    top_score = results[0].score
+    return [r for r in results if retriever.accepts(r, top_score)]
 
 
 def _generate(
@@ -251,7 +296,7 @@ def _generate(
 
 def _generate_and_check(
     best: RetrievalResult,
-    med: Medication,
+    drug: str,
     query: retrieval.Query,
     query_names: frozenset[str],
     model: str,
@@ -272,14 +317,14 @@ def _generate_and_check(
     unreachable" is never written to disk -- the same principle as `fetching.FETCH_FAILED`,
     reused for free rather than re-implemented here.
     """
-    allowed = _allowed_source(med, best, query_names)
+    allowed = _allowed_source(best, query_names)
     if cache is None:
-        generated = _generate(best.passage.text, med.drug, query, model, generation_stats)
+        generated = _generate(best.passage.text, drug, query, model, generation_stats)
         result = faithfulness.check(generated, allowed, citation_id=best.passage.id, stats=stats)
         return generated, result
 
     key = description_cache.cache_key(
-        drug=med.drug,
+        drug=drug,
         citation_id=best.passage.id,
         passage_text=best.passage.text,
         model=model,
@@ -288,7 +333,7 @@ def _generate_and_check(
     )
 
     def loader() -> dict:
-        generated = _generate(best.passage.text, med.drug, query, model, generation_stats)
+        generated = _generate(best.passage.text, drug, query, model, generation_stats)
         scratch = faithfulness.FaithfulnessStats()
         result = faithfulness.check(generated, allowed, citation_id=best.passage.id, stats=scratch)
         return {
@@ -303,6 +348,72 @@ def _generate_and_check(
         for field_name, delta in payload["stats_delta"].items():
             setattr(stats, field_name, getattr(stats, field_name) + delta)
     return payload["text"], faithfulness.CheckResult(payload["passed"], payload["reasons"])
+
+
+def describe_drug(
+    drug: str,
+    retriever: Retriever,
+    *,
+    rxcui: str | None = None,
+    expanded_ingredient: str | None = None,
+    model: str = extract_llm.DEFAULT_GENERATION_MODEL,
+    reference_dir=retrieval.DEFAULT_REFERENCE_DIR,
+    stats: faithfulness.FaithfulnessStats | None = None,
+    generation_stats: extract_llm.GenerationStats | None = None,
+    cache: JsonCache | None = None,
+) -> GeneralDescription:
+    """The general half, keyed on a bare drug name rather than an extracted `Medication`.
+
+    `describe` is now a thin wrapper over this function, reading the same three fields it
+    always has: `med.drug`, `med.expanded_ingredient`, `med.rxcui`. This function exists for
+    the Q&A general route, where the drug being asked about may be one the reader's own
+    document never mentions at all. Fabricating a `Medication` to reuse `describe` would put
+    a lie inside a type whose own validator exists to prevent exactly that --
+    `evidence`/`start`/`end` would describe a span that was never extracted from anywhere.
+
+    Behaves identically to `describe` for everything `describe` already does: the same
+    abstention rules, the same template/model split, the same cache keying and replay. See
+    `describe`'s own docstring for those.
+    """
+    learn_more_url = retrieval.medlineplus_url(rxcui, reference_dir)
+    query = _query_for_name(drug, expanded_ingredient, rxcui)
+    results = _search_by_query(query, retriever)
+    if not results:
+        if stats is not None:
+            stats.no_passage_abstentions += 1
+        return _abstain("no_passage", learn_more_url)
+
+    query_names = frozenset(query.subject_terms)
+
+    # Template path: an RxClass class fact is already a finished sentence.
+    model_results = [r for r in results if r.passage.source not in _TEMPLATE_SOURCES]
+    template_results = [r for r in results if r.passage.source in _TEMPLATE_SOURCES]
+
+    if not model_results:
+        best = template_results[0]
+        return _described(best.passage.text, best, "template", learn_more_url)
+
+    best = model_results[0]
+    try:
+        generated, result = _generate_and_check(
+            best, drug, query, query_names, model, generation_stats, stats, cache
+        )
+    except extract_llm.OllamaNotRunningError:
+        logger.warning("local model unreachable; falling back for this medication")
+        if stats is not None:
+            stats.generator_unavailable += 1
+        if template_results:
+            fallback = template_results[0]
+            return _described(fallback.passage.text, fallback, "template", learn_more_url)
+        return _abstain("generator_unavailable", learn_more_url)
+
+    if not result.passed:
+        if template_results:
+            fallback = template_results[0]
+            return _described(fallback.passage.text, fallback, "template", learn_more_url)
+        return _abstain("failed_check", learn_more_url)
+
+    return _described(generated, best, "model", learn_more_url)
 
 
 def describe(
@@ -331,46 +442,23 @@ def describe(
     model + prompt version (`description_cache.cache_key`) -- never by anything patient-specific,
     so the same drug's description is reused across patients and documents. `None` (the
     default) disables it, and behavior is identical to not having a cache at all.
+
+    A thin wrapper over `describe_drug`, reading exactly the three fields of `med` that
+    function needs -- `describe_drug` exists so a caller with only a bare drug name (the
+    Q&A general route, asking about a drug the reader's document may not mention at all)
+    does not have to fabricate a `Medication` to reach this logic.
     """
-    learn_more_url = retrieval.medlineplus_url(med.rxcui, reference_dir)
-    results = retrieval.search(med, retriever)
-    if not results:
-        if stats is not None:
-            stats.no_passage_abstentions += 1
-        return _abstain("no_passage", learn_more_url)
-
-    query = retrieval.build_query(med)
-    query_names = frozenset(query.subject_terms)
-
-    # Template path: an RxClass class fact is already a finished sentence.
-    model_results = [r for r in results if r.passage.source not in _TEMPLATE_SOURCES]
-    template_results = [r for r in results if r.passage.source in _TEMPLATE_SOURCES]
-
-    if not model_results:
-        best = template_results[0]
-        return _described(best.passage.text, best, "template", learn_more_url)
-
-    best = model_results[0]
-    try:
-        generated, result = _generate_and_check(
-            best, med, query, query_names, model, generation_stats, stats, cache
-        )
-    except extract_llm.OllamaNotRunningError:
-        logger.warning("local model unreachable; falling back for this medication")
-        if stats is not None:
-            stats.generator_unavailable += 1
-        if template_results:
-            fallback = template_results[0]
-            return _described(fallback.passage.text, fallback, "template", learn_more_url)
-        return _abstain("generator_unavailable", learn_more_url)
-
-    if not result.passed:
-        if template_results:
-            fallback = template_results[0]
-            return _described(fallback.passage.text, fallback, "template", learn_more_url)
-        return _abstain("failed_check", learn_more_url)
-
-    return _described(generated, best, "model", learn_more_url)
+    return describe_drug(
+        med.drug,
+        retriever,
+        rxcui=med.rxcui,
+        expanded_ingredient=med.expanded_ingredient,
+        model=model,
+        reference_dir=reference_dir,
+        stats=stats,
+        generation_stats=generation_stats,
+        cache=cache,
+    )
 
 
 def explain(

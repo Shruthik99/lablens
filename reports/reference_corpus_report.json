@@ -1,9 +1,9 @@
 {
   "cache": {
     "failures": 0,
-    "hits": 20218,
-    "misses": 8727,
-    "writes": 5559
+    "hits": 25777,
+    "misses": 3168,
+    "writes": 0
   },
   "fetch_failures": {
     "by_source": {},

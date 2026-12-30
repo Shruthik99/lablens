@@ -112,6 +112,43 @@ per call against qwen3's ~430 tokens/~50 s. Full write-up, measurements and the 
 added alongside it (passage word cap, `num_predict` cap, generation timeout):
 [docs/architecture.md](../architecture.md), section 10b, "Generation model decision".
 
+## Q&A with RAG (Phase 4)
+
+**A curated shorthand glossary is a third source class, alongside the document and the
+reference corpus.** *Options:* answer "what does BID mean?" by routing it into the reference
+corpus like any other general question, or give prescription notation its own small, committed
+table. *Choice:* a separate module (`glossary.py`), deterministic, cited to its own table
+(`source="glossary"`), checked by tests that no entry names a drug or gives an instruction.
+*Reason:* notation has no reference-corpus passage behind it to cite, and MedQuAD/MeSH do not
+reliably define "BID" as shorthand; a glossary entry is also the one place a third citation
+kind was needed to keep §8's citation rule ("every generated claim is cited, or it abstains")
+true without exception, the same reasoning that gave RxClass facts their own template path.
+
+**The advice decline is pure: no citation, no document fact, no number.** *Options:* decline,
+then also show what the document says about the named drug (still template-only, still
+grounded, still phrased as a report), or decline with nothing else. *Choice:* nothing else — one
+fixed, exactly-matchable message ending in a pointer to a question this module can answer.
+*Reason:* a document fact placed directly under a declined advice question reads as the answer
+to it regardless of how it is phrased — "your document lists this as stopped" under "should I
+stop this?" is agreement by placement, not a report. A fixed message is also the only version
+scoreable by exact string equality, which is what keeps decline rate from becoming a judgment
+call. If a richer decline is wanted later, it needs its own reader-comprehension check before it
+ships, not a convenience added here.
+
+**Allergy matching is literal name and brand/generic equivalence only — never drug class or
+cross-reactivity.** *Options:* infer that a question drug shares a class with a listed allergy
+(penicillin listed, amoxicillin asked about → treat as the same allergy class), or match only
+what the document and the question literally name, with brand↔generic equivalence
+(`rxnorm_brands.generics_for`) allowed. *Choice:* literal and brand/generic only. A drug sharing
+a class with a listed allergy but not itself listed gets the ordinary "not in your document"
+answer plus a fixed pointer to a pharmacist (`qa_fields.ALLERGY_CLASS_POINTER`), appended
+whenever the document carries any allergy section at all. *Reason:* this module has no clinical
+notion of drug class and must not invent one at query time — a class-based match would be the
+system making an inference it has no basis for, the same line the advice decline draws. The
+pointer is added conservatively (whenever an allergy section exists, not only when a relation is
+suspected) for the same reason: it costs nothing to say and the module cannot rule a relation
+out.
+
 ## Data pipeline
 
 **Deduplication normalizes but never strips punctuation.** *Options:* dedupe the note pool by

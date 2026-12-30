@@ -333,7 +333,7 @@ cascade-compare-dev:
 # documents plus an ADE dev retrieval-coverage count. Never TEST_FAMILIES, held-out, ADE test
 # or glaucoma. Needs the reference corpus (`make reference-corpus`) and, for the model path,
 # a running Ollama; with Ollama stopped it still runs and reports the degradation. Reports
-# and stops: nothing is tuned from these numbers (see docs/architecture.md section 16).
+# and stops: nothing is tuned from these numbers (see docs/architecture.md section 10b).
 # Model defaults to params.yaml's explain.generation_model (docs/architecture.md section 10b,
 # "Generation model decision"); MODEL= overrides it for one run without editing params.yaml.
 explain-eval:
