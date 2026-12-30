@@ -306,3 +306,87 @@ def test_identical_output_with_and_without_a_cache(monkeypatch, tmp_path):
     cached = explanations.describe(_med(), retriever, cache=JsonCache(tmp_path))
 
     assert uncached == cached
+
+
+# --- describe_drug: the bare-name entry point for the Q&A general route --------------------
+
+
+def test_describe_delegates_to_describe_drug_with_identical_output(monkeypatch):
+    """describe_drug exists for a caller with no Medication at all (the Q&A general route);
+    describe must still behave exactly as it always has."""
+    monkeypatch.setattr(
+        extract_llm, "chat_json", lambda *a, **k: {"description": "Metoprolol is a heart medicine."}
+    )
+    retriever = _retriever([MEDQUAD])
+    med = _med(rxcui="6918")
+
+    via_describe = explanations.describe(med, retriever)
+    via_describe_drug = explanations.describe_drug(
+        med.drug, retriever, rxcui=med.rxcui, expanded_ingredient=med.expanded_ingredient
+    )
+
+    assert via_describe == via_describe_drug
+
+
+def test_describe_drug_never_fabricates_a_medication():
+    """A drug named in a question need not be anything the reader's document mentions --
+    describe_drug must not require an extracted record to look it up."""
+    monkeypatch_calls = []
+
+    def _no_ollama(*args, **kwargs):
+        monkeypatch_calls.append(1)
+        raise AssertionError("no model call expected for a drug with no eligible passage")
+
+    retriever = _retriever([])  # no passages at all -> immediate no_passage abstention
+    result = explanations.describe_drug("atorvastatin", retriever)
+    assert result.abstained
+    assert result.abstain_reason == "no_passage"
+    assert monkeypatch_calls == []
+
+
+def test_describe_drug_abstains_with_no_passage_for_a_drug_the_corpus_does_not_cover():
+    retriever = _retriever([MEDQUAD])  # covers only metoprolol
+    result = explanations.describe_drug("atorvastatin", retriever)
+    assert result.abstained
+    assert result.abstain_reason == "no_passage"
+
+
+def test_describe_drug_reaches_the_template_path_from_rxclass_alone():
+    retriever = _retriever([RXCLASS])
+    result = explanations.describe_drug("metoprolol", retriever)
+    assert result.path == "template"
+    assert not result.abstained
+
+
+def test_describe_drug_reuses_the_description_cache_unchanged(monkeypatch, tmp_path):
+    calls = []
+
+    def stub(*args, **kwargs):
+        calls.append(1)
+        return {"description": "Metoprolol is a heart medicine."}
+
+    monkeypatch.setattr(extract_llm, "chat_json", stub)
+    cache = JsonCache(tmp_path)
+    retriever = _retriever([MEDQUAD])
+
+    first = explanations.describe_drug("metoprolol", retriever, cache=cache)
+    second = explanations.describe_drug("metoprolol", retriever, cache=cache)
+
+    assert first.text == second.text == "Metoprolol is a heart medicine."
+    assert len(calls) == 1
+
+
+def test_describe_drug_expands_a_brand_name_through_rxnorm_brands(monkeypatch):
+    from lablens import rxnorm_brands
+
+    monkeypatch.setattr(
+        rxnorm_brands,
+        "generics_for",
+        lambda name: ("metoprolol",) if name == "lopressor" else (),
+    )
+    monkeypatch.setattr(
+        extract_llm, "chat_json", lambda *a, **k: {"description": "Metoprolol is a heart medicine."}
+    )
+    retriever = _retriever([MEDQUAD])
+    result = explanations.describe_drug("lopressor", retriever)
+    assert not result.abstained

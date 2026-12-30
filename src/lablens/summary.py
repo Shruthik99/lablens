@@ -26,6 +26,7 @@ import logging
 
 from lablens import extract_llm, faithfulness, sectioning
 from lablens.explanations import explain, status_for
+from lablens.fetching import JsonCache
 from lablens.retrieval import Retriever
 from lablens.schema import (
     AllergyMention,
@@ -165,10 +166,26 @@ def summarize(
     with_intro: bool = True,
     stats: faithfulness.FaithfulnessStats | None = None,
     generation_stats: extract_llm.GenerationStats | None = None,
+    cache: JsonCache | None = None,
 ) -> DischargeSummary:
-    """Build the reader-facing summary from a document and its extracted medications."""
+    """Build the reader-facing summary from a document and its extracted medications.
+
+    `cache`, when given, is passed straight through to `explanations.explain` for every
+    medication -- the same `fetching.JsonCache` keyed by drug + citation + passage content +
+    model + prompt version (`description_cache.cache_key`), never by anything
+    patient-specific. `None` (the default) disables it, identical to not having a cache at
+    all -- this parameter is purely additive and does not change behavior for an existing
+    caller that omits it.
+    """
     explanations = [
-        explain(med, retriever, model=model, stats=stats, generation_stats=generation_stats)
+        explain(
+            med,
+            retriever,
+            model=model,
+            stats=stats,
+            generation_stats=generation_stats,
+            cache=cache,
+        )
         for med in medications
     ]
     groups = group_by_status(explanations)
